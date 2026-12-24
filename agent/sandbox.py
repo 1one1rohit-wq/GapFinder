@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -75,7 +76,9 @@ def run(
         return _run_remote(script, files or {}, timeout=timeout, output_paths=output_paths)
     if mode == "local":
         return _run_local(script, files or {}, timeout=timeout, output_paths=output_paths)
-    raise ValueError(f"unknown SANDBOX_MODE {mode!r}; use 'remote' or 'local'")
+    if mode == "docker":
+        return _run_docker(script, files or {}, timeout=timeout, output_paths=output_paths)
+    raise ValueError(f"unknown SANDBOX_MODE {mode!r}; use 'remote', 'local', or 'docker'")
 
 
 def _require_auth() -> None:
@@ -233,3 +236,126 @@ def _run_local(
                                  timed_out=True, duration_s=elapsed)
         return SandboxResult(exit_code=proc.returncode, stdout=stdout, stderr=stderr,
                              files=files_out, duration_s=elapsed)
+
+
+# --------------------------------------------------------------------------
+# Docker mode (isolated local container)
+# --------------------------------------------------------------------------
+
+def _docker_image() -> str:
+    return (os.getenv("SANDBOX_DOCKER_IMAGE") or "").strip() or _image_ref()
+
+
+def _build_docker_cmd(
+    data_dir: Path,
+    output_dir: Path,
+    app_dir: Path,
+    *,
+    image: str,
+) -> list[str]:
+    memory = (os.getenv("SANDBOX_DOCKER_MEMORY") or "2g").strip()
+    cpus = (os.getenv("SANDBOX_DOCKER_CPUS") or "2").strip()
+    pids = (os.getenv("SANDBOX_DOCKER_PIDS") or "128").strip()
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--network=none",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,size=256m",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        f"--memory={memory}",
+        f"--cpus={cpus}",
+        f"--pids-limit={pids}",
+        "-v",
+        f"{data_dir.resolve()}:/data:ro",
+        "-v",
+        f"{output_dir.resolve()}:/outputs:rw",
+        "-v",
+        f"{app_dir.resolve()}:/app:ro",
+        "-w",
+        "/app",
+        "-e",
+        "PYTHONIOENCODING=utf-8",
+        "-e",
+        "MPLCONFIGDIR=/tmp",
+        image,
+        "python",
+        "/app/main.py",
+    ]
+
+
+def _run_docker(
+    script: str,
+    files: dict[str, bytes],
+    *,
+    timeout: float,
+    output_paths: tuple[str, ...],
+) -> SandboxResult:
+    if not shutil.which("docker"):
+        raise SandboxError(
+            "docker executable not found; install Docker or set SANDBOX_MODE=local"
+        )
+
+    with tempfile.TemporaryDirectory(prefix="gapfinder-docker-") as td:
+        root = Path(td)
+        data_dir, output_dir, app_dir = root / "data", root / "outputs", root / "app"
+        for d in (data_dir, output_dir, app_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        for path, content in files.items():
+            rel = path.lstrip("/")
+            dest = root / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(content)
+        (app_dir / "main.py").write_text(script, encoding="utf-8")
+
+        cmd = _build_docker_cmd(data_dir, output_dir, app_dir, image=_docker_image())
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                timeout=timeout,
+            )
+            exited = True
+        except subprocess.TimeoutExpired as exc:
+            exited = False
+            stdout = (exc.stdout or b"").decode("utf-8", errors="replace")
+            stderr = (exc.stderr or b"").decode("utf-8", errors="replace")
+        except OSError as exc:
+            raise SandboxError(f"failed to invoke docker: {exc}") from exc
+        else:
+            stdout = proc.stdout.decode("utf-8", errors="replace")
+            stderr = proc.stderr.decode("utf-8", errors="replace")
+
+        elapsed = time.monotonic() - started
+        if not exited:
+            return SandboxResult(
+                exit_code=None,
+                stdout=stdout,
+                stderr=stderr,
+                timed_out=True,
+                duration_s=elapsed,
+            )
+        if proc.returncode == 125:
+            raise SandboxError(
+                f"docker daemon or container setup failed (exit 125): {stderr.strip()}"
+            )
+
+        files_out: dict[str, bytes] = {}
+        if proc.returncode == 0:
+            for path in output_paths:
+                rel = path.lstrip("/")
+                dest = root / rel
+                if dest.is_file():
+                    files_out[path] = dest.read_bytes()
+
+        return SandboxResult(
+            exit_code=proc.returncode,
+            stdout=stdout,
+            stderr=stderr,
+            files=files_out,
+            duration_s=elapsed,
+        )
