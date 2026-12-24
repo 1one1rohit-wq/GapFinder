@@ -165,40 +165,85 @@ def group_tpr(y_true: np.ndarray, hits: np.ndarray) -> float | None:
     return float(((y_true == 1) & hits).sum()) / pos
 
 
-def select_thresholds(y_true, prob, groups) -> dict[str, float]:
-    """Per-group threshold that brings validation TPR as close as possible to
-    the mean validation TPR across groups at the default 0.5 threshold."""
-    default_tpr = {}
+def group_fpr(y_true: np.ndarray, hits: np.ndarray) -> float | None:
+    neg = int((y_true == 0).sum())
+    if neg == 0:
+        return None
+    return float(((y_true == 0) & hits).sum()) / neg
+
+
+VALID_OBJECTIVES = ("equal_opportunity", "equalized_odds")
+
+
+def select_thresholds(
+    y_true,
+    prob,
+    groups,
+    objective: str = "equal_opportunity",
+) -> dict[str, float]:
+    """Per-group threshold selection on validation rows.
+
+    - ``equal_opportunity``: brings validation TPR close to the mean TPR.
+    - ``equalized_odds``: jointly minimizes ``|TPR - target_TPR| + |FPR - target_FPR|``.
+    """
+    obj = (objective or "equal_opportunity").strip().lower()
+    if obj not in VALID_OBJECTIVES:
+        warnings.append(f"unknown mitigation_objective {obj!r}; falling back to equal_opportunity")
+        obj = "equal_opportunity"
+
+    default_tpr: dict[str, float] = {}
+    default_fpr: dict[str, float] = {}
     for g in np.unique(groups):
         m = groups == g
-        if (y_true[m] == 1).sum() == 0:
-            continue
-        tpr = group_tpr(y_true[m], prob[m] >= 0.5)
+        hits = prob[m] >= 0.5
+        tpr = group_tpr(y_true[m], hits)
         if tpr is not None:
-            default_tpr[g] = tpr
-    target = float(np.mean(list(default_tpr.values()))) if default_tpr else 0.5
+            default_tpr[str(g)] = tpr
+        fpr = group_fpr(y_true[m], hits)
+        if fpr is not None:
+            default_fpr[str(g)] = fpr
+    target_tpr = float(np.mean(list(default_tpr.values()))) if default_tpr else 0.5
+    target_fpr = float(np.mean(list(default_fpr.values()))) if default_fpr else 0.0
 
     grid = np.linspace(0.01, 0.99, 99)
     thresholds: dict[str, float] = {}
     for g in np.unique(groups):
         m = groups == g
-        if (y_true[m] == 1).sum() == 0:
+        has_pos = (y_true[m] == 1).sum() > 0
+        has_neg = (y_true[m] == 0).sum() > 0
+        if obj == "equal_opportunity" and not has_pos:
             warnings.append(f"group {g!r} has no positives on validation; threshold kept at 0.5")
-            thresholds[g] = 0.5
+            thresholds[str(g)] = 0.5
             continue
+        if obj == "equalized_odds" and not has_pos and not has_neg:
+            warnings.append(f"group {g!r} has no usable rows on validation; threshold kept at 0.5")
+            thresholds[str(g)] = 0.5
+            continue
+
         best_t, best_err = 0.5, 1e9
         for t in grid:
-            tpr = group_tpr(y_true[m], prob[m] >= t)
-            if tpr is None:
-                continue
-            err = abs(tpr - target)
+            hits = prob[m] >= t
+            tpr = group_tpr(y_true[m], hits)
+            if obj == "equal_opportunity":
+                if tpr is None:
+                    continue
+                err = abs(tpr - target_tpr)
+            else:
+                fpr = group_fpr(y_true[m], hits)
+                err = (abs(tpr - target_tpr) if tpr is not None else 0.0) + (
+                    abs(fpr - target_fpr) if fpr is not None else 0.0
+                )
             if err < best_err:
                 best_t, best_err = t, err
-        thresholds[g] = round(float(best_t), 4)
+        thresholds[str(g)] = round(float(best_t), 4)
     return thresholds
 
 
-def split_and_adjust(preds: pd.DataFrame, seed: int = SEED):
+def split_and_adjust(
+    preds: pd.DataFrame,
+    seed: int = SEED,
+    objective: str = "equal_opportunity",
+):
     """Seed-42 30/70 validation/evaluation split + per-group thresholds.
 
     Returns (thresholds, val_idx, ev_idx). The validation rows are the 30% used
@@ -209,7 +254,9 @@ def split_and_adjust(preds: pd.DataFrame, seed: int = SEED):
 
     val_idx, ev_idx = train_test_split(
         np.arange(len(preds)), test_size=0.3, stratify=y_true, random_state=seed)
-    thresholds = select_thresholds(y_true[val_idx], prob[val_idx], groups[val_idx])
+    thresholds = select_thresholds(
+        y_true[val_idx], prob[val_idx], groups[val_idx], objective=objective
+    )
     return thresholds, val_idx, ev_idx
 
 
@@ -240,7 +287,8 @@ def main() -> None:
     if isinstance(flags.get("primary_gap"), dict):
         primary = flags["primary_gap"].get("metric")
 
-    thresholds, val_idx, ev_idx = split_and_adjust(preds)
+    objective = (config.get("mitigation_objective") or "equal_opportunity").strip().lower()
+    thresholds, val_idx, ev_idx = split_and_adjust(preds, objective=objective)
 
     ev = preds.iloc[ev_idx].reset_index(drop=True)
     ev_groups = ev["group"].astype(str).to_numpy()
@@ -263,6 +311,7 @@ def main() -> None:
 
     result = {
         "method": "threshold_adjustment",
+        "objective": objective if objective in VALID_OBJECTIVES else "equal_opportunity",
         "primary_gap": primary,
         "before": before,
         "after": after,

@@ -387,10 +387,15 @@ def accuracy_cost(before: dict, after: dict):
 # --------------------------------------------------------------------------
 
 def threshold_adjust(data_path: str, config: dict, best_model: str, seed: int = SEED_MAIN,
-                     min_n: int = DEFAULT_MIN_N) -> dict:
+                     min_n: int = DEFAULT_MIN_N, objective: str | None = None) -> dict:
     """Fit on a 70/30 train/validation sub-split of the seed-42 training set,
-    choose per-group thresholds on validation to equalize TPR, evaluate on the
-    seed-42 test set only."""
+    choose per-group thresholds on validation (equal_opportunity or equalized_odds),
+    evaluate on the seed-42 test set only."""
+    obj = (objective or config.get("mitigation_objective") or "equal_opportunity").strip().lower()
+    if obj not in ("equal_opportunity", "equalized_odds"):
+        warnings.append(f"unknown mitigation_objective {obj!r}; falling back to equal_opportunity")
+        obj = "equal_opportunity"
+
     data = build_data(data_path, config)
     X_all, y, groups, row_ids = data["X_all"], data["y"], data["groups"], data["row_ids"]
     Xtr, Xte, ytr, yte, gtr, gte, rid_tr, rid_te = _split(X_all, y, groups, row_ids, seed)
@@ -405,30 +410,55 @@ def threshold_adjust(data_path: str, config: dict, best_model: str, seed: int = 
         p = int((y_true == 1).sum())
         return tp / p if p else None
 
+    def group_fpr(y_true, y_pred):
+        fp = int(((y_true == 0) & (y_pred == 1)).sum())
+        n = int((y_true == 0).sum())
+        return fp / n if n else None
+
     prob_val = model.predict_proba(Xval)[:, 1]
     default_tpr = {}
+    default_fpr = {}
     for g in np.unique(gval):
         m = gval == g
-        if (yval[m] == 1).sum() == 0:
-            continue
-        default_tpr[g] = group_tpr(yval[m], prob_val[m] >= 0.5)
-    usable = [t for t in default_tpr.values() if t is not None]
-    target_tpr = float(np.mean(usable)) if usable else 0.5
+        hits = prob_val[m] >= 0.5
+        tpr = group_tpr(yval[m], hits)
+        if tpr is not None:
+            default_tpr[g] = tpr
+        fpr = group_fpr(yval[m], hits)
+        if fpr is not None:
+            default_fpr[g] = fpr
+    usable_tpr = [t for t in default_tpr.values() if t is not None]
+    usable_fpr = [f for f in default_fpr.values() if f is not None]
+    target_tpr = float(np.mean(usable_tpr)) if usable_tpr else 0.5
+    target_fpr = float(np.mean(usable_fpr)) if usable_fpr else 0.0
 
     grid = np.linspace(0.01, 0.99, 99)
     thresholds = {}
     for g in np.unique(gval):
         m = gval == g
-        if (yval[m] == 1).sum() == 0:
+        has_pos = (yval[m] == 1).sum() > 0
+        has_neg = (yval[m] == 0).sum() > 0
+        if obj == "equal_opportunity" and not has_pos:
             warnings.append(f"group {g!r} has no positives on validation; default threshold kept")
+            thresholds[g] = 0.5
+            continue
+        if obj == "equalized_odds" and not has_pos and not has_neg:
+            warnings.append(f"group {g!r} has no usable rows on validation; default threshold kept")
             thresholds[g] = 0.5
             continue
         best_t, best_err = 0.5, 1e9
         for t in grid:
-            tpr = group_tpr(yval[m], prob_val[m] >= t)
-            if tpr is None:
-                continue
-            err = abs(tpr - target_tpr)
+            hits = prob_val[m] >= t
+            tpr = group_tpr(yval[m], hits)
+            if obj == "equal_opportunity":
+                if tpr is None:
+                    continue
+                err = abs(tpr - target_tpr)
+            else:
+                fpr = group_fpr(yval[m], hits)
+                err = (abs(tpr - target_tpr) if tpr is not None else 0.0) + (
+                    abs(fpr - target_fpr) if fpr is not None else 0.0
+                )
             if err < best_err:
                 best_t, best_err = t, err
         thresholds[g] = round(float(best_t), 4)
@@ -447,6 +477,7 @@ def threshold_adjust(data_path: str, config: dict, best_model: str, seed: int = 
     before = _metric_vector(compute_group_metrics(preds_before, min_n))
     after = _metric_vector(compute_group_metrics(preds_after, min_n))
     return {"before": before, "after": after, "thresholds": thresholds,
+            "objective": obj,
             "evaluation_row_ids": list(rid_te), "validation_row_ids": list(rid_val)}
 
 
@@ -517,6 +548,7 @@ def main() -> None:
     }
     if method == "threshold_adjustment":
         result["thresholds"] = ta.get("thresholds")
+        result["objective"] = ta.get("objective", "equal_opportunity")
     with open(OUT, "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=2)
 

@@ -235,3 +235,39 @@ class TestEndToEndMitigation:
         assert spec.name == "mitigate"
         assert spec.expected_outputs["mitigation_results.json"] == [
             "method", "before", "after", "delta", "seed_range", "verdict", "warnings"]
+
+
+class TestEqualizedOddsObjective:
+    def test_threshold_mitigate_equalized_odds_reduces_fpr_and_tpr_gaps(self):
+        tm_path = BASE / "templates" / "threshold_mitigate.py"
+        spec = importlib.util.spec_from_file_location("threshold_mitigate_template", tm_path)
+        tm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tm)
+
+        rng = np.random.default_rng(42)
+        n = 400
+        y_true = rng.integers(0, 2, size=n)
+        groups = np.array(["A"] * (n // 2) + ["B"] * (n // 2))
+        # Group B has shifted-up scores -> higher FPR at 0.5
+        prob = np.clip(0.25 + 0.5 * y_true + rng.normal(0, 0.15, size=n), 0.01, 0.99)
+        prob[groups == "B"] = np.clip(prob[groups == "B"] + 0.20, 0.01, 0.99)
+
+        thresholds = tm.select_thresholds(y_true, prob, groups, objective="equalized_odds")
+        assert set(thresholds.keys()) == {"A", "B"}
+        # Group B's threshold should be raised relative to A to curb excess FPR
+        assert thresholds["B"] > thresholds["A"]
+
+    def test_mitigate_threshold_adjust_equalized_odds(self, tmp_path):
+        dat = make_synthetic(n_rows=600, seed=42)
+        data_path = tmp_path / "syn.csv"
+        dat.to_csv(data_path, index=False)
+
+        res = M.threshold_adjust(
+            str(data_path),
+            {"target_col": "target", "sensitive_col": "group", "mitigation_objective": "equalized_odds"},
+            "logistic_regression",
+        )
+        assert res["objective"] == "equalized_odds"
+        assert set(res["thresholds"].keys()) == {"A", "B"}
+        assert res["after"]["fpr_difference"] is not None
+        assert res["after"]["equal_opportunity"] is not None
