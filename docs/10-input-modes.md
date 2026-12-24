@@ -71,3 +71,29 @@ Caveat to state in the report: applying different thresholds per group can raise
 ## Privacy
 
 In Mode B the user uploads predictions plus a sensitive attribute. Same rules as Mode A: only schema and summaries reach the language models, and files are deleted after the run.
+
+## End-to-End Walkthrough (`data/mode_b_example.csv`)
+
+[`data/mode_b_example.csv`](../data/mode_b_example.csv) is a 240-row synthetic Mode B dataset (`y_true`, `pred`, `score`, `group`) with a planted recall disparity on group `B`.
+
+Run the audit offline in `SANDBOX_MODE=local`:
+
+```bash
+# Linux / macOS
+export SANDBOX_MODE=local
+python scripts/run_audit.py data/mode_b_example.csv \
+    --mode predictions --target y_true --sensitive group \
+    --pred pred --score score --run-id mode_b_demo
+
+# Windows PowerShell
+$env:SANDBOX_MODE="local"
+python scripts/run_audit.py data/mode_b_example.csv `
+    --mode predictions --target y_true --sensitive group `
+    --pred pred --score score --run-id mode_b_demo
+```
+
+Inspect `outputs/mode_b_demo/report.md`:
+
+- **Subgroup Results:** Overall accuracy **87.1%** (AUROC **94.3%**); Group `A` (`n = 120`) recall **100.0%** vs. Group `B` (`n = 120`) recall **52.6%** → **equal-opportunity gap `0.474` (HIGH)** and **demographic-parity gap `0.292` (HIGH)**.
+- **Mitigation (`threshold_adjustment`):** Shrinks equal-opportunity gap `0.357 → 0.019` on the untouched 70% evaluation split, while `fpr_difference` widens `0.043 → 0.304` (verdict: `mixed`).
+- **Scope of this audit:** Explicitly notes that SHAP explanation and reweighting mitigation were skipped because the model itself was not available for inspection.
