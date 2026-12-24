@@ -31,11 +31,61 @@ class LLMError(RuntimeError):
     """Raised when the inference API cannot produce a chat response."""
 
 
+def active_provider() -> str:
+    """Return the configured LLM provider name (default: 'nebius')."""
+    provider = (os.getenv("LLM_PROVIDER") or "nebius").strip().lower()
+    if provider not in config.PROVIDER_PRESETS:
+        raise LLMError(
+            f"unknown LLM_PROVIDER {provider!r}; choose from {tuple(config.PROVIDER_PRESETS)}"
+        )
+    return provider
+
+
+def resolve_endpoint() -> tuple[str, str]:
+    """Resolve (base_url, api_key) for the active OpenAI-compatible provider."""
+    provider = active_provider()
+    preset = config.PROVIDER_PRESETS[provider]
+
+    base_url = (os.getenv("LLM_BASE_URL") or "").strip()
+    if not base_url:
+        if provider == "nebius":
+            base_url = (os.getenv("TOKEN_FACTORY_BASE_URL") or config.INFERENCE_BASE_URL).strip()
+        else:
+            base_url = preset["base_url"]
+    if not base_url:
+        raise LLMError(
+            f"LLM_BASE_URL is required when LLM_PROVIDER={provider!r}."
+        )
+
+    api_key = ""
+    for env_name in preset["key_envs"]:
+        val = (os.getenv(env_name) or "").strip()
+        if val:
+            api_key = val
+            break
+    if not api_key:
+        expected = " or ".join(preset["key_envs"])
+        raise LLMError(
+            f"{expected} is not set for LLM_PROVIDER={provider!r}. "
+            "Copy .env.example to .env and fill it in."
+        )
+    return base_url, api_key
+
+
+def has_credentials() -> bool:
+    """Return True if an inference endpoint and API key are configured."""
+    try:
+        resolve_endpoint()
+        return True
+    except LLMError:
+        return False
+
+
 def model_id_for(tier: str, purpose: str | None = None) -> str:
     """Resolve the concrete model id for a tier (and optional purpose override).
 
     Priority: purpose env override (MODEL_CODER/REPAIR/PLANNER/REPORTER) >
-    tier env override (MODEL_NANO/SUPER/ULTRA) > catalog default.
+    tier env override (MODEL_NANO/SUPER/ULTRA) > active provider preset default.
     """
     if tier not in config.MODEL_TIERS:
         raise ValueError(f"unknown model tier {tier!r}; choose from {config.MODEL_TIERS}")
@@ -44,7 +94,10 @@ def model_id_for(tier: str, purpose: str | None = None) -> str:
         if override:
             return override
     override = os.getenv(config.TIER_ENV[tier])
-    return override or config.DEFAULT_MODELS[tier]
+    if override:
+        return override
+    provider = active_provider()
+    return config.PROVIDER_PRESETS[provider]["models"][tier]
 
 
 def load_usage(run_id: str | None = None) -> list[dict]:
@@ -106,13 +159,9 @@ def chat(
 
     Raises LLMError after exhausting retries; never returns partial text.
     """
-    api_key = os.getenv("NEBIUS_API_KEY")
-    if not api_key:
-        raise LLMError(
-            "NEBIUS_API_KEY is not set. Copy .env.example to .env and fill it in."
-        )
+    base_url, api_key = resolve_endpoint()
     model = model_id_for(tier, purpose)
-    url = f"{config.INFERENCE_BASE_URL.rstrip('/')}/chat/completions"
+    url = f"{base_url.rstrip('/')}/chat/completions"
     payload = {
         "model": model,
         "messages": [

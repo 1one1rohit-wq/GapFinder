@@ -135,7 +135,7 @@ def plan_for(profile: dict, config: dict, *, chat=None, purpose: str = "planner"
     fallback = default_plan(config)
     chat_fn = chat or llm.chat
     try:
-        if chat is None and not os.getenv("NEBIUS_API_KEY"):
+        if chat is None and not llm.has_credentials():
             return fallback
         prompt = _planner_prompt(profile, config)
         for _attempt in range(2):  # one retry on invalid JSON
