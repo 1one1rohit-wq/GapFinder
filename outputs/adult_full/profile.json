@@ -1,0 +1,51 @@
+{
+  "n_rows": 48842,
+  "n_columns": 15,
+  "columns": {
+    "age": "int64",
+    "workclass": "object",
+    "fnlwgt": "int64",
+    "education": "object",
+    "education-num": "int64",
+    "marital-status": "object",
+    "occupation": "object",
+    "relationship": "object",
+    "race": "object",
+    "sex": "object",
+    "capital-gain": "int64",
+    "capital-loss": "int64",
+    "hours-per-week": "int64",
+    "native-country": "object",
+    "income": "object"
+  },
+  "missing_rate": {
+    "age": 0.0,
+    "workclass": 0.0,
+    "fnlwgt": 0.0,
+    "education": 0.0,
+    "education-num": 0.0,
+    "marital-status": 0.0,
+    "occupation": 0.0,
+    "relationship": 0.0,
+    "race": 0.0,
+    "sex": 0.0,
+    "capital-gain": 0.0,
+    "capital-loss": 0.0,
+    "hours-per-week": 0.0,
+    "native-country": 0.0,
+    "income": 0.0
+  },
+  "target_counts": {
+    "<=50K": 37155,
+    ">50K": 11687
+  },
+  "group_counts": {
+    "Male": 32650,
+    "Female": 16192
+  },
+  "valid": true,
+  "warnings": [],
+  "data_file": "data\\adult.csv",
+  "target_col": "income",
+  "sensitive_col": "sex"
+}

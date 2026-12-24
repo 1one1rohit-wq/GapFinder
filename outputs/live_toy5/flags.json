@@ -1,0 +1,35 @@
+{
+  "flags": [
+    {
+      "metric": "fpr_difference",
+      "gap": 0.26190476190476186,
+      "severity": "HIGH",
+      "worse_group": "B",
+      "better_group": "A"
+    },
+    {
+      "metric": "equal_opportunity",
+      "gap": 0.17500000000000004,
+      "severity": "HIGH",
+      "worse_group": "B",
+      "better_group": "A"
+    },
+    {
+      "metric": "demographic_parity",
+      "gap": 0.09722222222222221,
+      "severity": "MEDIUM",
+      "worse_group": "B",
+      "better_group": "A"
+    }
+  ],
+  "warnings": [
+    "unreliable_group: group 'B' has n=24 (<30)"
+  ],
+  "primary_gap": {
+    "metric": "fpr_difference",
+    "gap": 0.26190476190476186,
+    "severity": "HIGH",
+    "worse_group": "B",
+    "better_group": "A"
+  }
+}

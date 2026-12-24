@@ -1,0 +1,1 @@
+{"n_rows": 200, "n_columns": 6, "columns": {"row_id": "int64", "age": "float64", "income": "float64", "years_ed": "float64", "group": "object", "target": "int64"}, "missing_rate": 0.0, "target_counts": {"1": 114, "0": 86}, "group_counts": {"A": 126, "B": 74}, "valid": true, "warnings": []}

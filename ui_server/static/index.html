@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GapFinder — AI fairness audit</title>
+<style>
+  :root{--accent:#2563eb;--ok:#16a34a;--warn:#d97706;--err:#dc2626;--mut:#6b7280;--bd:#e5e7eb;--bg:#f9fafb}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:#111;font-size:15px}
+  header{display:flex;align-items:center;gap:10px;padding:10px 16px;background:#fff;border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:5}
+  header .name{font-weight:700;font-size:16px}
+  header .name span{color:var(--accent)}
+  header .crumb{color:var(--mut);font-size:13px;margin-left:auto}
+  main{max-width:900px;margin:0 auto;padding:18px 16px 80px}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:var(--mut);margin:0 0 18px}
+  .card{background:#fff;border:1px solid var(--bd);border-radius:8px;padding:14px 16px;margin:14px 0}
+  label{display:block;font-weight:600;margin:12px 0 4px}
+  select,input[type=text],input[type=file]{width:100%;padding:8px;border:1px solid var(--bd);border-radius:6px;font-size:15px;background:#fff}
+  .row{display:flex;gap:14px;flex-wrap:wrap}
+  .row>div{flex:1 1 220px}
+  .chk{display:flex;align-items:center;gap:8px;font-weight:400;margin-top:10px}
+  .btn{display:inline-block;background:var(--accent);color:#fff;border:0;border-radius:6px;padding:10px 18px;font-size:15px;cursor:pointer}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .btn.ghost{background:#fff;color:var(--accent);border:1px solid var(--bd)}
+  .err{color:var(--err);background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:10px;margin:10px 0}
+  .ok{color:var(--ok)}
+  /* stage rows */
+  .stage{display:flex;align-items:center;gap:12px;padding:10px 4px;border-bottom:1px solid var(--bd)}
+  .stage .ico{width:20px;text-align:center;font-size:16px}
+  .stage .lbl{font-weight:600}
+  .stage .stat{color:var(--mut);font-size:13px}
+  .stage.pending .ico,.stage.pending .stat{color:var(--mut)}
+  .stage.running .ico{color:var(--accent)}
+  .stage.done .ico{color:var(--ok)}
+  .stage.repaired .ico{color:var(--warn)}
+  .stage.failed .ico{color:var(--err)}
+  .spinner{display:inline-block;width:14px;height:14px;border:2px solid var(--bd);border-top-color:var(--accent);border-radius:50%;animation:spin 0.8s linear infinite;vertical-align:-2px}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .trail{margin-left:auto;font-size:12px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45%}
+  .chips{display:flex;gap:4px}
+  .chip{border:1px solid var(--bd);border-radius:10px;padding:1px 7px;font-size:11px;background:#f3f4f6}
+  .chip.r{color:var(--warn);border-color:#fcd34d}
+  .chip.t{color:var(--mut)}
+  .statgrid{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0}
+  .statcard{flex:1 1 140px;background:#fff;border:1px solid var(--bd);border-radius:8px;padding:12px}
+  .statcard .v{font-size:22px;font-weight:700}
+  .statcard .k{color:var(--mut);font-size:12px}
+  .tablewrap{overflow-x:auto}
+  table{border-collapse:collapse;width:100%;font-size:14px}
+  th,td{border:1px solid var(--bd);padding:6px 8px;text-align:left}
+  th{background:#f3f4f6}
+  .gap{color:var(--err);font-weight:700}
+  .report pre{white-space:pre-wrap;background:#fff;border:1px solid var(--bd);border-radius:8px;padding:16px;font-size:13px;line-height:1.5}
+  .report table{display:table}
+  a.link{color:var(--accent);cursor:pointer}
+  footer{color:var(--mut);font-size:12px;margin-top:24px}
+  .bar{height:6px;background:var(--bd);border-radius:3px;overflow:hidden;margin-top:8px}
+  .bar>div{height:100%;background:var(--accent);transition:width .3s}
+</style>
+</head>
+<body>
+<header>
+  <div class="name"><span>Gap</span>Finder</div>
+  <div class="crumb" id="crumb">AI-powered fairness auditing</div>
+</header>
+<main>
+
+  <!-- ============ SCREEN 1: Upload & config ============ -->
+  <section id="scr-upload">
+    <h1>Run an audit</h1>
+    <p class="sub">Upload a CSV, choose which column plays which role, then run.</p>
+    <div class="card">
+      <label>Dataset (CSV)</label>
+      <input type="file" id="file" accept=".csv">
+      <div id="fileinfo" class="sub" style="margin-top:6px"></div>
+
+      <label>Audit mode</label>
+      <div class="row">
+        <div>
+          <select id="mode">
+            <option value="train">Train for me</option>
+            <option value="predictions">Bring your own predictions</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="row">
+        <div><label>Target column</label><select id="target"></select></div>
+        <div><label>Sensitive attribute</label><select id="sensitive"></select></div>
+      </div>
+
+      <div id="pred-block" style="display:none">
+        <div class="row">
+          <div><label>Prediction column</label><select id="pred"></select></div>
+          <div><label>Score column (optional)</label><select id="score"><option value="">(none)</option></select></div>
+        </div>
+        <div class="row">
+          <div><label>Positive class label (optional)</label><input type="text" id="positive" placeholder="e.g. &gt;50K"></div>
+        </div>
+        <div class="chk"><input type="checkbox" id="heldout"><span>These predictions come from data the model was <b>not</b> trained on.</span></div>
+      </div>
+
+      <div id="exclude-block">
+        <label>Columns to exclude from the model (identifiers, etc.)</label>
+        <div id="exclude" class="row"></div>
+      </div>
+
+      <div style="margin-top:18px"><button class="btn" id="run-btn" disabled>Run audit</button></div>
+      <div id="upload-err" class="err" style="display:none"></div>
+    </div>
+  </section>
+
+  <!-- ============ SCREEN 2: Audit running ============ -->
+  <section id="scr-running" style="display:none">
+    <h1>Audit running</h1>
+    <p class="sub">Live progress pushed from the pipeline (Server-Sent Events) — no polling.</p>
+    <div class="card">
+      <div id="stages"></div>
+      <div style="margin-top:12px;color:var(--mut);font-size:13px" id="elapsed"></div>
+    </div>
+    <button class="btn ghost" id="back-btn">← Back</button>
+  </section>
+
+  <!-- ============ SCREEN 3: Results ============ -->
+  <section id="scr-results" style="display:none">
+    <h1>Results</h1>
+    <p class="sub" id="res-sub"></p>
+    <div id="res-err" class="err" style="display:none"></div>
+    <div id="res-ok">
+      <div class="statgrid" id="statgrid"></div>
+      <div class="card"><h2 style="font-size:16px;margin-top:0">Per-group recall</h2><div class="tablewrap"><table id="grp-recall"></table></div></div>
+      <div class="card"><h2 style="font-size:16px;margin-top:0">Flagged gaps</h2><div id="flags"></div></div>
+      <div class="card"><h2 style="font-size:16px;margin-top:0">Mitigation: before vs after</h2><div id="mit"></div></div>
+      <button class="btn" id="to-report">View full report →</button>
+    </div>
+  </section>
+
+  <!-- ============ SCREEN 4: Report ============ -->
+  <section id="scr-report" style="display:none">
+    <h1>Report</h1>
+    <p class="sub" id="rep-sub"></p>
+    <div class="report" id="report"></div>
+    <div style="margin-top:14px">
+      <button class="btn ghost" id="back-results">← Results</button>
+      <button class="btn" id="dl-report" style="margin-left:8px">Download report.md</button>
+      <button class="btn" id="dl-zip" style="margin-left:8px">Download all files (.zip)</button>
+    </div>
+  </section>
+
+  <footer>GapFinder · observed differences only, not proof of discrimination</footer>
+</main>
+
+<script>
+"use strict";
+let columns = [];
+let runId = null;
+let es = null;
+
+const $ = (id) => document.getElementById(id);
+
+function show(name) {
+  ["upload","running","results","report"].forEach(n => $("scr-"+n).style.display = n===name ? "" : "none");
+  $("crumb").textContent = {upload:"AI-powered fairness auditing",running:"Audit running",results:"Results",report:"Report"}[name];
+}
+
+function clearSelect(sel, items, emptyLabel) {
+  sel.innerHTML = "";
+  if (emptyLabel !== undefined) { const o=document.createElement("option"); o.value=""; o.textContent=emptyLabel; sel.appendChild(o); }
+  (items||[]).forEach(c => { const o=document.createElement("option"); o.value=c; o.textContent=c; sel.appendChild(o); });
+}
+
+function readHeader(file, cb) {
+  const r = new FileReader();
+  r.onload = () => {
+    const first = r.result.split(/\r?\n/)[0] || "";
+    cb(first.split(",").map(s => s.trim()).filter(Boolean));
+  };
+  r.readAsText(file);
+}
+
+$("file").addEventListener("change", (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  readHeader(f, (cols) => {
+    columns = cols;
+    clearSelect($("target"), columns);
+    clearSelect($("sensitive"), columns);
+    clearSelect($("pred"), columns);
+    clearSelect($("score"), columns, "(none)");
+    const ex = $("exclude"); ex.innerHTML="";
+    columns.forEach(c => {
+      const l=document.createElement("label"); l.style.display="flex"; l.style.alignItems="center"; l.style.gap="6px"; l.style.fontWeight="400";
+      l.innerHTML = `<input type="checkbox" value="${c.replace(/"/g,"&quot;")}"><span>${c}</span>`;
+      ex.appendChild(l);
+    });
+    // sensible defaults for the adult/credit-style datasets
+    $("target").value = cols.includes("income") ? "income" : (cols.includes("target") ? "target" : cols[0]);
+    $("sensitive").value = cols.includes("sex") ? "sex" : (cols.includes("group") ? "group" : (cols[1]||cols[0]));
+    if (cols.includes("y_pred")) $("pred").value = "y_pred";
+    $("run-btn").disabled = columns.length === 0;
+    $("fileinfo").textContent = f.name + " — " + columns.length + " column(s)";
+    $("upload-err").style.display = "none";
+  });
+});
+
+$("mode").addEventListener("change", () => {
+  const pred = $("mode").value === "predictions";
+  $("pred-block").style.display = pred ? "" : "none";
+  $("exclude-block").style.display = pred ? "none" : "";
+});
+
+function buildConfig() {
+  const mode = $("mode").value;
+  const cfg = { mode, target_col: $("target").value, sensitive_col: $("sensitive").value };
+  if (mode === "predictions") {
+    if (!$("heldout").checked) return {err:"Please confirm these predictions come from data the model was not trained on."};
+    cfg.pred_col = $("pred").value;
+    cfg.score_col = $("score").value || null;
+    cfg.positive_label = $("positive").value || null;
+  } else {
+    cfg.exclude_columns = Array.from($("exclude").querySelectorAll("input:checked")).map(x => x.value);
+  }
+  return {cfg};
+}
+
+$("run-btn").addEventListener("click", async () => {
+  const f = $("file").files[0];
+  if (!f) { err("Choose a CSV file first."); return; }
+  const {cfg, err} = buildConfig();
+  if (err) { thisErr(err); return; }
+  const fd = new FormData();
+  fd.append("file", f);
+  fd.append("config_json", JSON.stringify(cfg));
+  $("run-btn").disabled = true;
+  thisErr("");
+  try {
+    const resp = await fetch("/api/audit", {method:"POST", body:fd});
+    const data = await resp.json();
+    if (!resp.ok || data.error) throw new Error(data.error || "request failed");
+    runId = data.run_id;
+    show("running");
+    connectSSE(runId);
+  } catch (e) { thisErr(String(e.message||e)); $("run-btn").disabled=false; }
+});
+
+function thisErr(msg) { const el=$("upload-err"); el.style.display=msg?"":"none"; el.textContent=msg; }
+
+// ------------------------------------------------------------------ SSE
+function connectSSE(id) {
+  if (es) es.close();
+  const started = performance.now();
+  es = new EventSource(`/api/audit/${id}/events`);
+  es.onmessage = (ev) => {
+    const e = JSON.parse(ev.data);
+    if (e.type === "snapshot" || e.type === "attempt" || e.type === "step_start" || e.type === "level_start") {
+      renderStages(e.log || getLogFromEvent(e), e.status);
+      if (e.type === "snapshot" && e.status === "done") finishRun(e.duration_s);
+      if (e.type === "snapshot" && e.status === "failed") finishRunFail(e.error);
+    } else if (e.type === "done") {
+      renderStages(getLogFromEvent(e)); finishRun(e.duration_s);
+    } else if (e.type === "failed") {
+      finishRunFail(e.error);
+    }
+  };
+  es.onerror = () => { /* EventSource auto-reconnects; nothing to do */ };
+}
+
+let _eventLog = [];
+function getLogFromEvent(e) {
+  if (e.log) { _eventLog = e.log; return e.log; }
+  if (e.entry) { _eventLog = _eventLog.concat([e.entry]); }
+  if (e.type === "step_start") {
+    // ensure the step exists in order even before its first attempt is logged
+    if (!_eventLog.some(x => x.step === e.step)) _eventLog.push({step:e.step, attempt:-1, source:"running", ok:false});
+  }
+  return _eventLog;
+}
+
+const STEP_LABEL = {profile:"Profile data",baseline:"Train baseline model",ingest_predictions:"Ingest your predictions",
+  group_metrics:"Compute group metrics",explain:"Explain the gap",flag:"Flag gaps",mitigate:"Test mitigation",
+  threshold_mitigate:"Test threshold mitigation",report:"Generate report"};
+
+function renderStages(log, status) {
+  const order = [];
+  log.forEach(x => { if (x.step && !order.includes(x.step)) order.push(x.step); });
+  if (status === "done" && !order.includes("report")) order.push("report");
+  const last = {};
+  const done = new Set();
+  log.forEach(x => { if (!x.step) return; last[x.step]=x; if (x.ok) done.add(x.step); });
+
+  const el = $("stages"); el.innerHTML = "";
+  let pendingSeen = false;
+  order.forEach(step => {
+    const st = document.createElement("div");
+    let state, mark, trail = "";
+    if (done.has(step)) {
+      state = last[step].source === "repaired" ? "repaired" : "done";
+      mark = last[step].source === "repaired" ? "▲" : "✓";
+    } else if (pendingSeen) { state="pending"; mark="·"; }
+    else if (last[step]) { state = "running"; mark = ""; }
+    else { state="pending"; mark="·"; if (!done.has(step) && status!=="done") pendingSeen=true; }
+
+    if (state === "running") mark = '<span class="spinner"></span>';
+    if (status === "done" && !done.has(step)) { state="failed"; mark="✗"; }
+
+    // attempt trail (real generated/repaired/template history)
+    const chips = log.filter(x => x.step===step && x.source && x.source!=="running")
+      .map(x => `<span class="chip ${x.source==="repaired"?"r":""} ${x.source==="template"?"t":""}">${x.source[0]}</span>`).join("");
+
+    st.className = "stage " + state;
+    st.innerHTML = `<div class="ico">${mark}</div><div class="lbl">${STEP_LABEL[step]||step}</div>` +
+      (chips?`<div class="chips">${chips}</div>`:"") +
+      `<div class="stat">${state}</div>`;
+    el.appendChild(st);
+    if (state === "pending") pendingSeen = true;
+    if (state === "running") pendingSeen = true;
+  });
+}
+
+function finishRun(duration) {
+  setTimeout(() => loadResults(), 300);
+}
+function finishRunFail(error) {
+  show("results");
+  $("res-ok").style.display = "none";
+  const e = $("res-err"); e.style.display=""; e.textContent = "Audit failed: " + (error||"unknown error");
+  $("res-sub").textContent = "";
+}
+
+// ------------------------------------------------------------------ Results
+async function loadResults() {
+  const resp = await fetch(`/api/audit/${runId}/results`);
+  const d = await resp.json();
+  if (d.status === "failed") { finishRunFail(d.error); return; }
+  show("results");
+  $("res-err").style.display="none"; $("res-ok").style.display="";
+  $("res-sub").textContent = `Run ${d.run_id} · ${(d.duration_s||0).toFixed(1)}s · source: ${d.report_md?"report":"n/a"}`;
+  const gm = d.group_metrics||{}, flags = d.flags||{}, mit = d.mitigation||{};
+  const overall = gm.overall||{};
+  const acc = (overall.accuracy||0)*100, au = overall.auroc!=null ? (overall.auroc*100).toFixed(1)+"%" : "n/a";
+  $("statgrid").innerHTML = `
+    <div class="statcard"><div class="v">${acc.toFixed(1)}%</div><div class="k">Overall accuracy</div></div>
+    <div class="statcard"><div class="v">${au}</div><div class="k">AUROC</div></div>
+    <div class="statcard"><div class="v">${Object.keys(gm.groups||{}).length}</div><div class="k">Groups</div></div>`;
+  const g = gm.groups||{};
+  $("grp-recall").innerHTML = "<tr><th>Group</th><th>n</th><th>Accuracy</th><th>Recall</th><th>Precision</th><th>FPR</th></tr>" +
+    Object.entries(g).map(([k,m]) => `<tr><td>${k}</td><td>${m.n}</td><td>${(m.accuracy*100).toFixed(1)}%</td><td>${(m.recall*100).toFixed(1)}%</td><td>${(m.precision*100).toFixed(1)}%</td><td>${(m.fpr*100).toFixed(1)}%</td></tr>`).join("");
+  const fl = flags.flags||[];
+  $("flags").innerHTML = fl.length
+    ? "<div class='tablewrap'><table><tr><th>Metric</th><th>Gap</th><th>Severity</th><th>Worse</th><th>Better</th></tr>" +
+      fl.map(f=>`<tr><td>${label(f.metric)}</td><td class="gap">${f.gap.toFixed(3)}</td><td>${f.severity}</td><td>${f.worse_group}</td><td>${f.better_group}</td></tr>`).join("")+"</table></div>"
+    : "<div class='ok'>No metric gap met the flagging threshold.</div>";
+  const b=mit.before||{}, a=mit.after||{};
+  $("mit").innerHTML = mit.method
+    ? `<div class="sub" style="margin-top:0">Method: <b>${mit.method}</b> · Verdict: <b>${mit.verdict}</b> · Accuracy cost: ${(mit.accuracy_cost||0).toFixed(3)} pp</div>` +
+      "<div class='tablewrap'><table><tr><th>Metric</th><th>Before</th><th>After</th><th>Change</th></tr>" +
+      ["accuracy","equal_opportunity","demographic_parity","fpr_difference"].filter(m=>m in b||m in a)
+        .map(m=>`<tr><td>${m}</td><td>${fmt(b[m])}</td><td>${fmt(a[m])}</td><td>${(a[m]-b[m])!=null&&(a[m]-b[m])!=undefined&&b[m]!=null&&a[m]!=null?((a[m]-b[m])).toFixed(3):"n/a"}</td></tr>`).join("")+"</table></div>"
+    : "No mitigation was run for this audit.";
+  $("to-report").style.display = d.report_md ? "" : "none";
+  window._results = d;
+}
+function fmt(v){ return v==null?"n/a":v.toFixed(3); }
+function label(m){ return {equal_opportunity:"Equal opportunity (recall)",demographic_parity:"Demographic parity",fpr_difference:"False-positive rate"}[m]||m; }
+
+// ------------------------------------------------------------------ Report
+$("to-report").addEventListener("click", loadReport);
+$("back-results").addEventListener("click", ()=>loadResults());
+$("back-btn").addEventListener("click", ()=>{ if(es) es.close(); show("upload"); });
+$("dl-report").addEventListener("click", ()=>download(`/api/audit/${runId}/report`, "report.md"));
+$("dl-zip").addEventListener("click", ()=>download(`/api/audit/${runId}/download`, `${runId}.zip`));
+function download(url, name){ const a=document.createElement("a"); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove(); }
+
+async function loadReport(){
+  const resp = await fetch(`/api/audit/${runId}/report`);
+  const md = await resp.text();
+  $("report").innerHTML = markdown(md);
+  $("rep-sub").textContent = "Run " + runId;
+  show("report");
+}
+
+// Minimal markdown -> HTML (headings, tables, lists, bold, paragraphs)
+function markdown(md){
+  const esc = s => s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  const lines = md.split(/\n/);
+  let html = "", inTable=false;
+  for (let i=0;i<lines.length;i++){
+    let l = lines[i];
+    if (!l.trim()){ html+="\n"; continue; }
+    const h = l.match(/^(#{1,3})\s+(.*)/);
+    if (h){ html += `<h${h[1].length}>${esc(h[2]).replace(/\*\*(.*?)\*\*/g,"<b>$1</b>")}</h${h[1].length}>`; continue; }
+    if (l.trim().startsWith("|")){
+      const cells = l.split("|").slice(1,-1).map(c=>c.trim());
+      if (!inTable){ html+="<table><tr>"+cells.map(c=>`<th>${esc(c).replace(/\*\*(.*?)\*\*/g,"<b>$1</b>")}</th>`).join("")+"</tr>"; inTable=true; }
+      else if (cells.every(c=>/^:?-+?:?$/.test(c))) { /* separator row */ }
+      else html+="<tr>"+cells.map(c=>`<td>${esc(c).replace(/\*\*(.*?)\*\*/g,"<b>$1</b>")}</td>`).join("")+"</tr>";
+      if (i+1>=lines.length || !(lines[i+1]||"").trim().startsWith("|")){ html+="</table>"; inTable=false; }
+      continue;
+    }
+    if (inTable){ html+="</table>"; inTable=false; }
+    if (l.trim().match(/^[-*]\s+/)){ html+=`<div>• ${esc(l.trim().replace(/^[-*]\s+/,"")).replace(/\*\*(.*?)\*\*/g,"<b>$1</b>")}</div>`; continue; }
+    html+=`<p>${esc(l).replace(/\*\*(.*?)\*\*/g,"<b>$1</b>")}</p>`;
+  }
+  return html;
+}
+</script>
+</body>
+</html>

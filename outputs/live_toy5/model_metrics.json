@@ -1,0 +1,20 @@
+{
+  "models": {
+    "logistic_regression": {
+      "accuracy": 0.7666666666666667,
+      "auroc": 0.8404977375565611
+    },
+    "gradient_boosting": {
+      "accuracy": 0.6833333333333333,
+      "auroc": 0.7239819004524888
+    }
+  },
+  "best_model": "logistic_regression",
+  "warnings": [
+    "target labels encoded as 0/1: 0 -> 0, 1 -> 1"
+  ],
+  "n_test": 60,
+  "n_imputed": 0,
+  "target_col": "target",
+  "sensitive_col": "group"
+}

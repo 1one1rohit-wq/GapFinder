@@ -1,0 +1,33 @@
+{
+  "flags": [
+    {
+      "metric": "demographic_parity",
+      "gap": 0.16715056210831936,
+      "severity": "HIGH",
+      "worse_group": "Female",
+      "better_group": "Male"
+    },
+    {
+      "metric": "equal_opportunity",
+      "gap": 0.12041496206855468,
+      "severity": "HIGH",
+      "worse_group": "Female",
+      "better_group": "Male"
+    },
+    {
+      "metric": "fpr_difference",
+      "gap": 0.05496770686212216,
+      "severity": "MEDIUM",
+      "worse_group": "Male",
+      "better_group": "Female"
+    }
+  ],
+  "warnings": [],
+  "primary_gap": {
+    "metric": "demographic_parity",
+    "gap": 0.16715056210831936,
+    "severity": "HIGH",
+    "worse_group": "Female",
+    "better_group": "Male"
+  }
+}

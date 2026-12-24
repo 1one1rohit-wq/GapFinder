@@ -1,0 +1,107 @@
+{
+  "method": "threshold_adjustment",
+  "primary_gap": "fpr_difference",
+  "before": {
+    "accuracy": 0.8,
+    "auroc": 0.8212669683257918,
+    "equal_opportunity": 0.2583333333333334,
+    "demographic_parity": 0.1527777777777778,
+    "fpr_difference": 0.26190476190476186
+  },
+  "after": {
+    "accuracy": 0.7833333333333333,
+    "auroc": 0.8212669683257918,
+    "equal_opportunity": 0.016666666666666607,
+    "demographic_parity": 0.04166666666666674,
+    "fpr_difference": 0.40476190476190477
+  },
+  "delta": {
+    "accuracy": -0.01666666666666672,
+    "auroc": 0.0,
+    "equal_opportunity": -0.2416666666666668,
+    "demographic_parity": -0.11111111111111105,
+    "fpr_difference": 0.1428571428571429
+  },
+  "seed_range": {
+    "before": {
+      "accuracy": [
+        0.8,
+        0.8
+      ],
+      "auroc": [
+        0.8212669683257918,
+        0.8212669683257918
+      ],
+      "equal_opportunity": [
+        0.2583333333333334,
+        0.2583333333333334
+      ],
+      "demographic_parity": [
+        0.1527777777777778,
+        0.1527777777777778
+      ],
+      "fpr_difference": [
+        0.26190476190476186,
+        0.26190476190476186
+      ]
+    },
+    "after": {
+      "accuracy": [
+        0.7833333333333333,
+        0.7833333333333333
+      ],
+      "auroc": [
+        0.8212669683257918,
+        0.8212669683257918
+      ],
+      "equal_opportunity": [
+        0.016666666666666607,
+        0.016666666666666607
+      ],
+      "demographic_parity": [
+        0.04166666666666674,
+        0.04166666666666674
+      ],
+      "fpr_difference": [
+        0.40476190476190477,
+        0.40476190476190477
+      ]
+    },
+    "delta": {
+      "accuracy": [
+        -0.01666666666666672
+      ],
+      "auroc": [
+        0.0
+      ],
+      "equal_opportunity": [
+        -0.2416666666666668
+      ],
+      "demographic_parity": [
+        -0.11111111111111105
+      ],
+      "fpr_difference": [
+        0.1428571428571429
+      ]
+    }
+  },
+  "accuracy_cost": 0.016667,
+  "verdict": "no_improvement",
+  "warnings": [
+    "target labels encoded as 0/1: 0 -> 0, 1 -> 1",
+    "target labels encoded as 0/1: 0 -> 0, 1 -> 1",
+    "target labels encoded as 0/1: 0 -> 0, 1 -> 1",
+    "target labels encoded as 0/1: 0 -> 0, 1 -> 1",
+    "reweighting produced no_improvement; running threshold_adjustment as the reported method (diagnostic, not a deployment recommendation)",
+    "per-group thresholds were applied to equalize TPR (diagnostic, not a deployment recommendation); see the thresholds field of mitigation_results.json"
+  ],
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "thresholds": {
+    "A": 0.54,
+    "B": 0.44
+  }
+}

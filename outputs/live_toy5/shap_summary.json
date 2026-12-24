@@ -1,0 +1,29 @@
+{
+  "model": "logistic_regression",
+  "top_features": [
+    {
+      "feature": "income",
+      "source_column": "income",
+      "value": 1.0053969500373119,
+      "association": 0.0774,
+      "possible_proxy": false
+    },
+    {
+      "feature": "years_ed",
+      "source_column": "years_ed",
+      "value": 0.44492492841345904,
+      "association": 0.0,
+      "possible_proxy": false
+    },
+    {
+      "feature": "age",
+      "source_column": "age",
+      "value": 0.10707720870568725,
+      "association": 0.0318,
+      "possible_proxy": false
+    }
+  ],
+  "warnings": [
+    "target labels encoded as 0/1: 0 -> 0, 1 -> 1"
+  ]
+}

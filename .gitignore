@@ -1,0 +1,31 @@
+# Secrets
+.env
+
+# Per-run results (preserve only curated demo outputs)
+outputs/*
+!outputs/adult_full/
+!outputs/live_toy5/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Demo downloads & temporary run caches
+data/adult.csv
+data/*.csv.zip
+data/gapfinder_runs/

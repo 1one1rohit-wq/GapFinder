@@ -1,0 +1,20 @@
+{
+  "models": {
+    "logistic_regression": {
+      "accuracy": 0.8509520234764212,
+      "auroc": 0.9039870314719167
+    },
+    "gradient_boosting": {
+      "accuracy": 0.8672626765849997,
+      "auroc": 0.9194398754885383
+    }
+  },
+  "best_model": "gradient_boosting",
+  "warnings": [
+    "target labels encoded as 0/1: <=50K -> 0, >50K -> 1"
+  ],
+  "n_test": 14653,
+  "n_imputed": 0,
+  "target_col": "income",
+  "sensitive_col": "sex"
+}

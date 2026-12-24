@@ -1,0 +1,13 @@
+pandas==2.3.3
+numpy==2.3.5
+scikit-learn==1.7.2
+shap==0.52.0
+matplotlib==3.11.0
+openai==2.24.0
+requests==2.32.5
+python-dotenv==1.2.1
+contree-sdk==0.3.6
+pytest==8.4.2
+fastapi==0.162.0
+uvicorn==0.35.0
+python-multipart==0.0.20

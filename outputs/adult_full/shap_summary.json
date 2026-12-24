@@ -1,0 +1,78 @@
+{
+  "model": "gradient_boosting",
+  "top_features": [
+    {
+      "feature": "marital-status_Married-civ-spouse",
+      "source_column": "marital-status",
+      "value": 1.03217487351094,
+      "association": 0.4304,
+      "possible_proxy": true
+    },
+    {
+      "feature": "age",
+      "source_column": "age",
+      "value": 0.48963534790812646,
+      "association": 0.0613,
+      "possible_proxy": false
+    },
+    {
+      "feature": "capital-gain",
+      "source_column": "capital-gain",
+      "value": 0.3494065731622002,
+      "association": 0.0071,
+      "possible_proxy": false
+    },
+    {
+      "feature": "hours-per-week",
+      "source_column": "hours-per-week",
+      "value": 0.26030052149778043,
+      "association": 0.1904,
+      "possible_proxy": false
+    },
+    {
+      "feature": "education_Bachelors",
+      "source_column": "education",
+      "value": 0.14202488949706932,
+      "association": 0.0394,
+      "possible_proxy": false
+    },
+    {
+      "feature": "occupation_Exec-managerial",
+      "source_column": "occupation",
+      "value": 0.11888029687423395,
+      "association": 0.0444,
+      "possible_proxy": false
+    },
+    {
+      "feature": "occupation_Prof-specialty",
+      "source_column": "occupation",
+      "value": 0.11665729451813975,
+      "association": 0.0569,
+      "possible_proxy": false
+    },
+    {
+      "feature": "occupation_Other-service",
+      "source_column": "occupation",
+      "value": 0.0739459110257496,
+      "association": 0.1445,
+      "possible_proxy": false
+    },
+    {
+      "feature": "capital-loss",
+      "source_column": "capital-loss",
+      "value": 0.07138503992158977,
+      "association": 0.0591,
+      "possible_proxy": false
+    },
+    {
+      "feature": "education_Masters",
+      "source_column": "education",
+      "value": 0.06497997777525133,
+      "association": 0.0272,
+      "possible_proxy": false
+    }
+  ],
+  "warnings": [
+    "target labels encoded as 0/1: <=50K -> 0, >50K -> 1"
+  ]
+}

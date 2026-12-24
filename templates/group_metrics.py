@@ -1,0 +1,162 @@
+"""Per-group metrics and fairness gaps computed from predictions.csv only.
+
+Reads /data/predictions.csv (y_true, y_pred, y_prob, group, row_id) — the same
+file Mode A (baseline) and Mode B (ingest_predictions) produce — so this step
+never needs a trained model object. Pure deterministic Python; no randomness.
+
+Never emits NaN: groups that lack positives/negatives get null for the affected
+metric plus a warning. JSON output matches docs/03-metrics-engine.md.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import sys
+
+import pandas as pd
+from sklearn.metrics import roc_auc_score
+
+DEFAULTS = {"min_n": 30}
+
+
+def _as_float(value):
+    """float(value) but null-safe; never NaN/Infinity."""
+    if value is None:
+        return None
+    v = float(value)
+    return v if math.isfinite(v) else None
+
+
+def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30) -> dict:
+    """Compute overall + per-group metrics and three fairness gaps.
+
+    `preds` must have columns: y_true, y_pred, group, row_id and optionally
+    y_prob. The positive class is encoded as 1.
+    """
+    warnings: list[str] = []
+    for col in ("y_true", "y_pred", "group"):
+        if col not in preds.columns:
+            raise ValueError(
+                f"predictions.csv missing required column {col!r}; "
+                "expected y_true, y_pred, y_prob, group, row_id"
+            )
+
+    y_true = preds["y_true"].astype(int)
+    y_pred = preds["y_pred"].astype(int)
+
+    overall_acc = float((y_true == y_pred).mean())
+
+    auroc = None
+    if "y_prob" in preds.columns and preds["y_prob"].notna().any():
+        prob = preds["y_prob"].astype(float)
+        mask = prob.notna()
+        if mask.sum() >= 2 and len(pd.unique(y_true[mask])) == 2:
+            try:
+                auroc = float(roc_auc_score(y_true[mask], prob[mask]))
+            except ValueError as exc:
+                warnings.append(f"auroc unavailable: {exc}")
+        else:
+            warnings.append("auroc unavailable: too few rows with valid probabilities")
+    overall = {"accuracy": _as_float(overall_acc), "auroc": auroc}
+
+    groups: dict[str, dict] = {}
+    for group, df in preds.groupby("group", sort=True):
+        g = str(group)
+        n = int(len(df))
+        yt = df["y_true"].astype(int)
+        yp = df["y_pred"].astype(int)
+        tp = int(((yt == 1) & (yp == 1)).sum())
+        fp = int(((yt == 0) & (yp == 1)).sum())
+        fn = int(((yt == 1) & (yp == 0)).sum())
+        tn = int(((yt == 0) & (yp == 0)).sum())
+
+        accuracy = _as_float((tp + tn) / n) if n else None
+        recall = _as_float(tp / (tp + fn)) if (tp + fn) else None
+        precision = _as_float(tp / (tp + fp)) if (tp + fp) else None
+        fpr = _as_float(fp / (fp + tn)) if (fp + tn) else None
+        selection_rate = _as_float((tp + fp) / n) if n else None
+
+        if n < min_n:
+            warnings.append(f"unreliable_group: group {g!r} has n={n} (<{min_n})")
+        if recall is None:
+            warnings.append(f"group {g!r} has no positives; recall is null")
+        if fpr is None:
+            warnings.append(f"group {g!r} has no negatives; fpr is null")
+
+        groups[g] = {
+            "n": n,
+            "accuracy": accuracy,
+            "recall": recall,
+            "precision": precision,
+            "fpr": fpr,
+            "selection_rate": selection_rate,
+        }
+
+    # Direction of "worse": for selection rate and recall, higher is better, so
+    # worse = min side. For FPR, higher is worse, so worse = max side.
+    _worse_is_higher = {"demographic_parity": False, "equal_opportunity": False, "fpr_difference": True}
+
+    def _gap(key: str, label: str, worse_is_higher: bool) -> dict:
+        vals = {g: m[key] for g, m in groups.items() if m[key] is not None}
+        if len(vals) < 2:
+            warnings.append(f"{label}: not computed ({len(vals)} usable group(s))")
+            return {"gap": None, "worse_group": None, "better_group": None}
+        higher = max(vals, key=vals.get)
+        lower = min(vals, key=vals.get)
+        if worse_is_higher:
+            worse, better = higher, lower
+        else:
+            worse, better = lower, higher
+        gap = vals[higher] - vals[lower]
+        return {"gap": _as_float(gap), "worse_group": worse, "better_group": better}
+
+    gaps = {
+        "demographic_parity": _gap("selection_rate", "demographic parity (selection rate)",
+                                   _worse_is_higher["demographic_parity"]),
+        "equal_opportunity": _gap("recall", "equal opportunity (recall)",
+                                  _worse_is_higher["equal_opportunity"]),
+        "fpr_difference": _gap("fpr", "false-positive rate",
+                               _worse_is_higher["fpr_difference"]),
+    }
+
+    return {"overall": overall, "groups": groups, "gaps": gaps, "warnings": warnings}
+
+
+def _load_json(path: str) -> dict | None:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def main() -> None:
+    config = _load_json("/data/config.json") or {}
+    min_n = int(config.get("min_n", DEFAULTS["min_n"]) or DEFAULTS["min_n"])
+
+    preds = pd.read_csv("/data/predictions.csv")
+    metrics = compute_group_metrics(preds, min_n=min_n)
+
+    # Model name is a label only: from model_metrics.json (Mode A) if present.
+    model = "predictions"
+    mm = _load_json("/data/model_metrics.json") or {}
+    if isinstance(mm.get("best_model"), str) and mm["best_model"]:
+        model = mm["best_model"]
+
+    out = {"model": model, "overall": metrics["overall"], "groups": metrics["groups"],
+           "gaps": metrics["gaps"], "warnings": metrics["warnings"]}
+    with open("/outputs/group_metrics.json", "w", encoding="utf-8") as fh:
+        json.dump(out, fh, indent=2)
+    n_groups = len(metrics["groups"])
+    eq = metrics["gaps"]["equal_opportunity"]["gap"]
+    print(f"group_metrics: {n_groups} groups, equal_opportunity gap={eq}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"FATAL: {exc}", file=sys.stderr)
+        sys.exit(1)

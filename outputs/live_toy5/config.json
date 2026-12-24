@@ -1,0 +1,6 @@
+{
+  "mode": "train",
+  "target_col": "target",
+  "sensitive_col": "group",
+  "exclude_columns": []
+}

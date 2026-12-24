@@ -1,0 +1,170 @@
+"""OpenAI-compatible chat client for Nebius Token Factory inference.
+
+Uses `requests` directly (no openai SDK dependency). Supports model tiers
+(nano/super/ultra), optional per-purpose model overrides, retries with
+backoff on 429/5xx, and token-usage logging to outputs/<run_id>/usage.json.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+from datetime import datetime, timezone
+
+import requests
+
+from . import config
+
+log = logging.getLogger(__name__)
+
+USER_AGENT = "gapfinder/0.1.0"
+MAX_RETRIES = 3
+RETRYABLE_STATUS = (429, 500, 502, 503, 504)
+
+_usage_lock = threading.Lock()
+
+
+class LLMError(RuntimeError):
+    """Raised when the inference API cannot produce a chat response."""
+
+
+def model_id_for(tier: str, purpose: str | None = None) -> str:
+    """Resolve the concrete model id for a tier (and optional purpose override).
+
+    Priority: purpose env override (MODEL_CODER/REPAIR/PLANNER/REPORTER) >
+    tier env override (MODEL_NANO/SUPER/ULTRA) > catalog default.
+    """
+    if tier not in config.MODEL_TIERS:
+        raise ValueError(f"unknown model tier {tier!r}; choose from {config.MODEL_TIERS}")
+    if purpose and purpose in config.PURPOSE_ENV:
+        override = os.getenv(config.PURPOSE_ENV[purpose])
+        if override:
+            return override
+    override = os.getenv(config.TIER_ENV[tier])
+    return override or config.DEFAULT_MODELS[tier]
+
+
+def load_usage(run_id: str | None = None) -> list[dict]:
+    """Read the usage log for the given run (defaults to current run_id)."""
+    rid = run_id or config.run_id()
+    path = config.ensure_output_dir(rid) / "usage.json"
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # pragma: no cover - corrupt usage log
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _usage_file() -> str:
+    return str(config.ensure_output_dir(config.run_id()) / "usage.json")
+
+
+def _log_usage(run_id: str, tier: str, model: str, usage: dict) -> None:
+    entry = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "run_id": run_id,
+        "tier": tier,
+        "model": model,
+        "usage": {
+            "prompt_tokens": usage.get("prompt_tokens"),
+            "completion_tokens": usage.get("completion_tokens"),
+            "total_tokens": usage.get("total_tokens"),
+        },
+    }
+    path = _usage_file()
+    with _usage_lock:
+        try:
+            data: list = []
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                if not isinstance(data, list):
+                    data = []
+            data.append(entry)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2)
+        except Exception:  # pragma: no cover - logging must never break the caller
+            log.warning("failed to append usage log at %s", path)
+
+
+def chat(
+    tier: str,
+    system: str,
+    user: str,
+    *,
+    max_tokens: int = 2048,
+    temperature: float = 0.0,
+    purpose: str | None = None,
+    timeout: float = 180.0,
+) -> str:
+    """Single chat completion. Returns the assistant message text.
+
+    Raises LLMError after exhausting retries; never returns partial text.
+    """
+    api_key = os.getenv("NEBIUS_API_KEY")
+    if not api_key:
+        raise LLMError(
+            "NEBIUS_API_KEY is not set. Copy .env.example to .env and fill it in."
+        )
+    model = model_id_for(tier, purpose)
+    url = f"{config.INFERENCE_BASE_URL.rstrip('/')}/chat/completions"
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": USER_AGENT,
+    }
+    last_exc: Exception | None = None
+    current_max = max_tokens
+    for attempt in range(MAX_RETRIES + 1):
+        payload["max_tokens"] = current_max
+        try:
+            resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+        except requests.RequestException as exc:
+            last_exc = exc
+            log.warning("chat request failed (attempt %d): %s", attempt + 1, exc)
+            time.sleep(2 ** attempt)
+            continue
+        if resp.status_code in RETRYABLE_STATUS:
+            last_exc = LLMError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+            log.warning("retryable status (attempt %d): %d", attempt + 1, resp.status_code)
+            time.sleep(2 ** attempt)
+            continue
+        if resp.status_code != 200:
+            raise LLMError(f"HTTP {resp.status_code}: {resp.text[:500]}")
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise LLMError("non-JSON response from chat API") from exc
+        try:
+            content = body["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMError(f"unexpected chat response shape: {str(body)[:300]}") from exc
+        if not content or not content.strip():
+            # Reasoning-tier models return empty `content` when their token
+            # budget is consumed by chain-of-thought. Give the model a larger
+            # budget once before treating it as a failure.
+            if current_max < 5120:
+                current_max = min(max(current_max * 2, 3072), 5120)
+                log.warning("empty completion; retrying with max_tokens=%d", current_max)
+                continue
+            raise LLMError(
+                "empty completion: the model used its token budget on reasoning; "
+                "call again with a larger max_tokens"
+            )
+        _log_usage(config.run_id(), tier, model, body.get("usage") or {})
+        return content
+    raise LLMError(f"chat failed after {MAX_RETRIES + 1} attempts: {last_exc}")

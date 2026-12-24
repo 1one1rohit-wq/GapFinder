@@ -1,0 +1,45 @@
+{
+  "model": "logistic_regression",
+  "overall": {
+    "accuracy": 0.7666666666666667,
+    "auroc": 0.8404977375565611
+  },
+  "groups": {
+    "A": {
+      "n": 36,
+      "accuracy": 0.8611111111111112,
+      "recall": 0.875,
+      "precision": 0.9130434782608695,
+      "fpr": 0.16666666666666666,
+      "selection_rate": 0.6388888888888888
+    },
+    "B": {
+      "n": 24,
+      "accuracy": 0.625,
+      "recall": 0.7,
+      "precision": 0.5384615384615384,
+      "fpr": 0.42857142857142855,
+      "selection_rate": 0.5416666666666666
+    }
+  },
+  "gaps": {
+    "demographic_parity": {
+      "gap": 0.09722222222222221,
+      "worse_group": "B",
+      "better_group": "A"
+    },
+    "equal_opportunity": {
+      "gap": 0.17500000000000004,
+      "worse_group": "B",
+      "better_group": "A"
+    },
+    "fpr_difference": {
+      "gap": 0.26190476190476186,
+      "worse_group": "B",
+      "better_group": "A"
+    }
+  },
+  "warnings": [
+    "unreliable_group: group 'B' has n=24 (<30)"
+  ]
+}

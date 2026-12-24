@@ -1,0 +1,10 @@
+{
+  "mode": "train",
+  "target_col": "income",
+  "sensitive_col": "sex",
+  "exclude_columns": [
+    "fnlwgt",
+    "education-num",
+    "native-country"
+  ]
+}

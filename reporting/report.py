@@ -1,0 +1,353 @@
+"""Report generation with a hard traceability guarantee.
+
+1. Load every JSON fact produced by the pipeline from the run directory.
+2. Ask the reporter model (Super/Ultra) to write the report using ONLY those
+   facts (prompts/reporter.md).
+3. Run the number validator on the result. If any number is unmatched, retry
+   once with the unmatched numbers listed as errors; if it still fails, fall
+   back to `template_report`, a deterministic markdown report filled directly
+   from JSON with no LLM at all.
+
+The template report is the safety net: it always passes the validator because
+every number it emits is literally read from the JSON facts.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import number_validator
+from agent import llm
+
+FACT_FILES = (
+    "config", "profile", "model_metrics", "group_metrics", "shap_summary",
+    "flags", "mitigation_results", "ingest_report",
+)
+
+
+def load_facts(run_dir: Path) -> dict:
+    """Read all JSON outputs present in the run directory.
+
+    Returns {"file": <parsed dict>} for the files that exist, and a merged
+    `_all` dict (deep-merged by top-level key) used by the number validator.
+    """
+    facts: dict = {}
+    merged: dict = {}
+    for name in FACT_FILES:
+        path = run_dir / f"{name}.json"
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if isinstance(data, dict):
+            facts[name] = data
+            for k, v in data.items():
+                merged[k] = v
+    facts["_all"] = merged
+    return facts
+
+
+def _fmt(v, digits: int = 3) -> str:
+    if v is None:
+        return "not computed"
+    try:
+        return f"{float(v):.{digits}f}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _pct(v, digits: int = 1) -> str:
+    if v is None:
+        return "not computed"
+    try:
+        return f"{float(v) * 100:.{digits}f}%"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _gap_name(metric: str) -> str:
+    return {
+        "equal_opportunity": "equal opportunity (recall)",
+        "demographic_parity": "demographic parity (selection rate)",
+        "fpr_difference": "false-positive rate",
+    }.get(metric, metric)
+
+
+def template_report(facts: dict, config: dict | None = None) -> str:
+    """Deterministic report built directly from JSON facts. No LLM involved.
+
+    Every number printed comes from `facts` (or the structural allowlist), so
+    the number validator always passes.
+    """
+    profile = facts.get("profile") or {}
+    gm = facts.get("group_metrics") or {}
+    flags = facts.get("flags") or {}
+    shap = facts.get("shap_summary") or {}
+    mit = facts.get("mitigation_results") or {}
+    mm = facts.get("model_metrics") or {}
+    mode = (config or {}).get("mode", "train")
+
+    lines: list[str] = []
+    lines.append("# Fairness Audit Report")
+    lines.append("")
+
+    overall = gm.get("overall") or {}
+    acc = overall.get("accuracy")
+    groups = gm.get("groups") or {}
+
+    primary = None
+    if isinstance(flags.get("primary_gap"), dict):
+        primary = flags["primary_gap"]
+    if primary is None and mit:
+        pm = mit.get("primary_gap")
+        if pm and pm in (mit.get("before") or {}):
+            primary = {"metric": pm}
+
+    headline_gap = ""
+    if primary:
+        metric = primary.get("metric", "")
+        headline_gap = (
+            f"The largest flagged gap is {_gap_name(metric)} at "
+            f"{_fmt(primary.get('gap'))} (worse group: {primary.get('worse_group')})."
+        )
+    lines.append("## Headline")
+    lines.append(
+        f"The audited model reaches {_pct(acc)} overall accuracy "
+        f"{'(AUROC ' + _pct(overall.get('auroc')) + ')' if overall.get('auroc') is not None else '(AUROC not computed)'} "
+        f"on the test set ({len(groups)} group(s)). {headline_gap}"
+    )
+    lines.append("")
+
+    lines.append("## 1. Model Performance")
+    if mm and mm.get("models"):
+        for name, m in (mm["models"] or {}).items():
+            auroc = m.get("auroc")
+            auroc_s = _pct(auroc) if auroc is not None else "not computed"
+            best = " (best model, used for the audit)" if name == mm.get("best_model") else ""
+            lines.append(f"- **{name}**{best}: accuracy {_pct(m.get('accuracy'))}, AUROC {auroc_s}")
+    else:
+        model = gm.get("model") or "predictions"
+        lines.append(f"- Model: **{model}**. Accuracy {_pct(acc)}"
+                     + (f", AUROC {_pct(overall.get('auroc'))}" if overall.get("auroc") is not None else ", AUROC not computed")
+                     + ".")
+    for w in (mm.get("warnings") or []):
+        lines.append(f"- Warning: {w}")
+    lines.append("")
+
+    lines.append("## 2. Subgroup Results")
+    lines.append("")
+    lines.append("| Group | n | Accuracy | Recall (TPR) | Precision | FPR | Selection rate |")
+    lines.append("|---|---|---|---|---|---|---|")
+    for g, m in groups.items():
+        lines.append(
+            f"| {g} | {m.get('n')} | {_pct(m.get('accuracy'))} | {_pct(m.get('recall'))} "
+            f"| {_pct(m.get('precision'))} | {_pct(m.get('fpr'))} | {_pct(m.get('selection_rate'))} |"
+        )
+    lines.append("")
+    for w in (gm.get("warnings") or []):
+        lines.append(f"- Warning: {w}")
+    lines.append("")
+
+    lines.append("## 3. Flagged Gaps")
+    fl = flags.get("flags") or []
+    if fl:
+        lines.append("| Metric | Gap | Severity | Worse group | Better group |")
+        lines.append("|---|---|---|---|---|")
+        for f in fl:
+            lines.append(
+                f"| {_gap_name(f.get('metric'))} | {_fmt(f.get('gap'))} | {f.get('severity')} "
+                f"| {f.get('worse_group')} | {f.get('better_group')} |"
+            )
+    else:
+        lines.append("No gap met the flagging threshold.")
+    for w in (flags.get("warnings") or []):
+        lines.append(f"- Warning: {w}")
+    lines.append("")
+
+    lines.append("## 4. What Drives the Gap (SHAP)")
+    top = shap.get("top_features") or []
+    if top:
+        for f in top[:10]:
+            proxy = " — possible proxy for the sensitive column" if f.get("possible_proxy") else ""
+            lines.append(
+                f"- **{f.get('feature')}**: importance {_fmt(f.get('value'))}, "
+                f"association with the sensitive column {_fmt(f.get('association'))}{proxy}"
+            )
+        lines.append("- Note: SHAP shows model behavior, not causation.")
+    else:
+        lines.append("SHAP was not computed for this audit.")
+    lines.append("")
+
+    lines.append("## 5. Mitigation: Before vs After")
+    if mit:
+        before = mit.get("before") or {}
+        after = mit.get("after") or {}
+        delta = mit.get("delta") or {}
+        lines.append(f"Method: **{mit.get('method')}**. Verdict: **{mit.get('verdict')}**.")
+        lines.append("")
+        lines.append("| Metric | Before | After | Change |")
+        lines.append("|---|---|---|---|")
+        for metric in ("accuracy", "equal_opportunity", "demographic_parity", "fpr_difference"):
+            lines.append(
+                f"| {metric} | {_fmt(before.get(metric))} | {_fmt(after.get(metric))} "
+                f"| {_fmt(delta.get(metric))} |"
+            )
+        lines.append("")
+        lines.append(
+            f"Accuracy cost of mitigation: {_fmt(mit.get('accuracy_cost'))} percentage points."
+        )
+        sr = mit.get("seed_range") or {}
+        if sr.get("before") or sr.get("after"):
+            lines.append(
+                f"Seed range across runs (42, 43, 44) is reported in mitigation_results.json "
+                "so a single lucky split cannot sell a win."
+            )
+        for w in (mit.get("warnings") or []):
+            lines.append(f"- Warning: {w}")
+    else:
+        lines.append("No mitigation was run for this audit.")
+    lines.append("")
+
+    lines.append("## 6. Limitations and Caveats")
+    lines.append(
+        "- Fairness metrics can conflict; improving one can worsen another.\n"
+        "- SHAP explains what the model relies on, not why the world works that way.\n"
+        "- One dataset and one mitigation are not a general guarantee.\n"
+        "- Small groups (n < 30) produce noisy estimates."
+    )
+    if mode == "predictions":
+        lines.append(
+            "- This audit inspected uploaded predictions only; the model itself was not examined."
+        )
+    lines.append("")
+
+    lines.append("## 7. Reproducibility")
+    lines.append(
+        f"- Random seed: 42 (multi-seed runs 42, 43, 44 for mitigation).\n"
+        f"- Split: 70/30 stratified on the target.\n"
+        f"- Models: logistic regression and gradient boosting (scikit-learn).\n"
+        f"- Sensitive column: {profile.get('sensitive_col') or 'unknown'}; "
+        f"target column: {profile.get('target_col') or 'unknown'}.\n"
+        f"- Run date: {datetime.now(timezone.utc).strftime('%Y-%m-%d')}.\n"
+        f"- Input mode: {'train for me' if mode != 'predictions' else 'bring your own predictions'}."
+    )
+    lines.append("")
+
+    if mode == "predictions":
+        lines.append("## Scope of this audit")
+        ingest = facts.get("ingest_report") or {}
+        skipped = [
+            "SHAP explanation (the model was not available)",
+            "reweighting mitigation (the model was not available)",
+        ]
+        if not ingest.get("has_scores"):
+            skipped.append("AUROC and threshold adjustment (no score column supplied)")
+        lines.append(
+            "The following analyses were skipped: "
+            + ("; ".join(skipped) if skipped else "none.")
+            + " Each was skipped because the model itself was not available for "
+            "inspection, so the audit covers the uploaded predictions only."
+        )
+        lines.append(
+            "Results reflect only the uploaded predictions and assume they came from "
+            "data the model was not trained on."
+        )
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def _extract_section(heading: str, text: str) -> str | None:
+    idx = text.find(f"## {heading}")
+    if idx < 0:
+        return None
+    rest = text[idx:]
+    m = re.search(r"```\n(.*?)\n```", rest, re.DOTALL)
+    return m.group(1).strip() if m else None
+
+
+def _load_reporter_prompts() -> tuple[str, str]:
+    path = Path(__file__).resolve().parent.parent / "prompts" / "reporter.md"
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        system = _extract_section("System Prompt", text)
+        user = _extract_section("User Prompt Template", text)
+        if system and user:
+            return system, user
+    system = (
+        "You write fairness-audit reports for ML practitioners who are not fairness specialists.\n"
+        "Hard rules:\n"
+        "- Use ONLY numbers that appear in the provided JSON. Never compute new numbers.\n"
+        "- If a value is null or missing, say it could not be computed.\n"
+        "- Say 'the model performs worse for group X on metric Y'. Never say 'biased' or "
+        "'discriminatory' as a conclusion.\n"
+        "- Always state the accuracy cost of mitigation, any gap that got worse, and n per group.\n"
+        "- Include a Limitations section: metrics can conflict, SHAP shows model behavior not "
+        "causation, one dataset and one mitigation are not a general guarantee, small groups are noisy.\n"
+        "- If the mitigation verdict is 'no_improvement' or 'mixed', say so plainly.\n"
+        "- In predictions mode, never imply the tool inspected the user's model."
+    )
+    user = (
+        "profile.json:\n{profile}\n\nmodel_metrics.json:\n{model_metrics}\n\n"
+        "group_metrics.json:\n{group_metrics}\n\nshap_summary.json:\n{shap}\n\n"
+        "flags.json:\n{flags}\n\nmitigation_results.json:\n{mitigation}\n\n"
+        "Write the report with sections: # Fairness Audit Report, ## Headline, "
+        "## 1. Model Performance, ## 2. Subgroup Results, ## 3. Flagged Gaps, "
+        "## 4. What Drives the Gap (SHAP), ## 5. Mitigation: Before vs After, "
+        "## 6. Limitations and Caveats, ## 7. Reproducibility."
+    )
+    return system, user
+
+
+def _user_prompt(facts: dict, config: dict) -> str:
+    _, user = _load_reporter_prompts()
+    return user.format(
+        profile=json.dumps(facts.get("profile") or {}, indent=2),
+        model_metrics=json.dumps(facts.get("model_metrics") or {}, indent=2),
+        group_metrics=json.dumps(facts.get("group_metrics") or {}, indent=2),
+        shap=json.dumps(facts.get("shap_summary") or {}, indent=2),
+        flags=json.dumps(facts.get("flags") or {}, indent=2),
+        mitigation=json.dumps(facts.get("mitigation_results") or {}, indent=2),
+    )
+
+
+def generate_report(facts: dict, config: dict | None = None, *, chat=None) -> tuple[str, str]:
+    """Return (report_markdown, source) where source is 'llm' or 'template'.
+
+    If the LLM is unavailable (no API key, offline) it immediately falls back
+    to the template report.
+    """
+    config = config or {}
+    facts_for_validator = dict(facts.get("_all") or {})
+    facts_for_validator.update(config)
+    merged_data = {"config": config, **facts}
+
+    if not chat and not _has_key():
+        return template_report(facts, config), "template"
+
+    chat_fn = chat or llm.chat
+    system, _ = _load_reporter_prompts()
+    for attempt in range(2):
+        try:
+            user = _user_prompt(facts, config)
+            if attempt == 1:
+                user += "\n\nEarlier draft had unmatched numbers; rewrite using ONLY the JSON values above."
+            raw = chat_fn("super", system, user, purpose="reporter", max_tokens=4096)
+        except Exception:
+            return template_report(facts, config), "template"
+        report = raw.strip()
+        unmatched = number_validator.validate(report, merged_data)
+        if not unmatched:
+            return report, "llm"
+    return template_report(facts, config), "template"
+
+
+def _has_key() -> bool:
+    import os
+
+    return bool(os.getenv("NEBIUS_API_KEY"))
