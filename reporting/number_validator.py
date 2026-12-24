@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 import re
 
-_NUM = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?")
+_NUM = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _COMMA_NUM = re.compile(r"\d{1,3}(?:,\d{3})+")
 
 # Explicit structural allowlist (kept deliberately small).
@@ -53,10 +53,12 @@ def extract_numbers(text: str) -> list[tuple[str, float, bool]]:
         token = m.group(0)
         start, end = m.span()
         # a number immediately followed by a letter is part of a label or unit
-        # token (">50K", "1e5", "v2") — not a measured number
+        # token (">50K", "1e5px", "v2") — not a measured number
         if end < len(text) and text[end].isalpha():
             continue
         value = float(token)
+        if not math.isfinite(value):
+            continue
         is_pct = end < len(text) and text[end] == "%"
         found.append((token, value, is_pct))
     return found

@@ -80,6 +80,24 @@ class TestNumberValidator:
         flags = {t[2] for t in toks}
         assert flags == {True, False}
 
+    def test_scientific_notation_and_rounded_small_percentages(self):
+        facts = adult_facts()
+        facts["group_metrics"]["groups"]["Female"]["tiny_delta"] = 0.00414
+        facts["group_metrics"]["groups"]["Male"]["tiny_rate"] = 0.00012
+        report = (
+            "# Report\n"
+            "Tiny delta is 0.4% (4.14e-03) and tiny rate is 1.2e-04 (0.01%).\n"
+            "Labels like >50K, v2, and 1e5px are ignored, as is 1e500.\n"
+        )
+        assert number_validator.validate(report, facts) == []
+
+    def test_fabricated_scientific_notation_still_flagged(self):
+        facts = adult_facts()
+        report = "# Report\nThe fabricated delta is 9.9e-02 and fake rate is 2.5%."
+        unmatched = number_validator.validate(report, facts)
+        assert "9.9e-02" in unmatched
+        assert "2.5%" in unmatched
+
 
 class TestPlanner:
     def _profile(self, target_counts=None, group_counts=None):
