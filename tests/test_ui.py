@@ -8,6 +8,7 @@ result loading, and the zip packager.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import zipfile
 
 import pytest
@@ -86,3 +87,13 @@ class TestDemoLoader:
             names = zf.namelist()
         assert "report.md" in names
         assert "flags.json" in names
+
+
+class TestWebUICharts:
+    def test_static_html_contains_interactive_plotly_charts(self):
+        html_path = Path(__file__).resolve().parent.parent / "ui_server" / "static" / "index.html"
+        html = html_path.read_text(encoding="utf-8")
+        assert "plotly-" in html
+        assert 'id="chart-subgroups"' in html
+        assert 'id="chart-mitigation"' in html
+        assert "function renderCharts(" in html
