@@ -126,6 +126,16 @@ python scripts/run_audit.py data/toy.csv --target target --sensitive group --run
 
 The validated report is written to `outputs/my_run/report.md`.
 
+To try **Mode B ("Bring your own predictions")** offline on the included pre-scored example [`data/mode_b_example.csv`](data/mode_b_example.csv):
+
+```bash
+python scripts/run_audit.py data/mode_b_example.csv \
+    --mode predictions --target y_true --sensitive group \
+    --pred pred --score score --run-id mode_b_demo
+```
+
+See [`docs/10-input-modes.md`](docs/10-input-modes.md) for the full Mode B walkthrough and `Scope of this audit` output.
+
 ### 3. Launch the Interactive Web UI
 
 ```bash
