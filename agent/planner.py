@@ -156,10 +156,42 @@ def plan_for(profile: dict, config: dict, *, chat=None, purpose: str = "planner"
         return fallback
 
 
+def _compact_profile(profile: dict, config: dict, *, max_cols: int = 40) -> dict:
+    """Compact wide column maps in profile so planner prompts stay within budget."""
+    cols = profile.get("columns")
+    if not isinstance(cols, dict) or len(cols) <= max_cols:
+        return profile
+    priority = {
+        str(c)
+        for c in (
+            config.get("target_col"),
+            config.get("sensitive_col"),
+            config.get("pred_col"),
+            config.get("score_col"),
+            *(config.get("exclude_columns") or []),
+        )
+        if c
+    }
+    kept = {k: v for k, v in cols.items() if k in priority}
+    rest = [(k, v) for k, v in cols.items() if k not in priority]
+    room = max(0, max_cols - len(kept))
+    for k, v in rest[:room]:
+        kept[k] = v
+    omitted = rest[room:]
+    by_dtype: dict[str, int] = {}
+    for _, dt in omitted:
+        by_dtype[str(dt)] = by_dtype.get(str(dt), 0) + 1
+    compact = dict(profile)
+    compact["columns"] = kept
+    compact["columns_omitted"] = {"count": len(omitted), "by_dtype": by_dtype}
+    return compact
+
+
 def _planner_prompt(profile: dict, config: dict) -> str:
+    compact_profile = _compact_profile(profile, config)
     return (
         "Data profile:\n"
-        + json.dumps(profile, indent=2, default=str)
+        + json.dumps(compact_profile, indent=2, default=str)
         + "\n\nConfig:\n"
         + json.dumps(config, indent=2, default=str)
         + "\n\nReturn JSON in this shape:\n"

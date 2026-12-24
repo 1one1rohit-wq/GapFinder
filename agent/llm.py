@@ -22,7 +22,20 @@ log = logging.getLogger(__name__)
 
 USER_AGENT = "gapfinder/0.1.0"
 MAX_RETRIES = 3
+DEFAULT_RETRY_TOKEN_CAP = 8192
 RETRYABLE_STATUS = (429, 500, 502, 503, 504)
+
+
+def _retry_token_cap() -> int:
+    """Return the max_tokens ceiling for reasoning-model empty-content retries."""
+    raw = os.getenv("LLM_MAX_TOKENS_RETRY", "").strip()
+    if not raw:
+        return DEFAULT_RETRY_TOKEN_CAP
+    try:
+        return max(1024, int(raw))
+    except ValueError:
+        log.warning("invalid LLM_MAX_TOKENS_RETRY=%r; using default %d", raw, DEFAULT_RETRY_TOKEN_CAP)
+        return DEFAULT_RETRY_TOKEN_CAP
 
 _usage_lock = threading.Lock()
 
@@ -156,9 +169,10 @@ def chat(
         if not content or not content.strip():
             # Reasoning-tier models return empty `content` when their token
             # budget is consumed by chain-of-thought. Give the model a larger
-            # budget once before treating it as a failure.
-            if current_max < 5120:
-                current_max = min(max(current_max * 2, 3072), 5120)
+            # budget before treating it as a failure.
+            cap = _retry_token_cap()
+            if current_max < cap:
+                current_max = min(max(current_max * 2, 3072), cap)
                 log.warning("empty completion; retrying with max_tokens=%d", current_max)
                 continue
             raise LLMError(
