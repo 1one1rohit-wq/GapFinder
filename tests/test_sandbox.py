@@ -51,3 +51,80 @@ class TestSandboxLocal:
     def test_unknown_mode(self):
         with pytest.raises(ValueError, match="unknown SANDBOX_MODE"):
             sandbox.run("print(1)", mode="bogus", timeout=10)
+
+
+class TestSandboxDocker:
+    def test_missing_docker_binary_raises_sandbox_error(self, monkeypatch):
+        monkeypatch.setattr(sandbox.shutil, "which", lambda _name: None)
+        with pytest.raises(sandbox.SandboxError, match="docker executable not found"):
+            sandbox.run("print(1)", mode="docker", timeout=10)
+
+    def test_docker_invokes_hardened_flags_and_collects_outputs(self, monkeypatch):
+        monkeypatch.setattr(sandbox.shutil, "which", lambda _name: "/usr/bin/docker")
+        monkeypatch.setenv("SANDBOX_DOCKER_IMAGE", "gapfinder/ml:3.11")
+        monkeypatch.setenv("SANDBOX_DOCKER_MEMORY", "1g")
+        monkeypatch.setenv("SANDBOX_DOCKER_CPUS", "1")
+        seen: dict = {}
+
+        def fake_run(cmd, capture_output=True, timeout=None):
+            seen["cmd"] = cmd
+            seen["timeout"] = timeout
+            # Locate mounted /outputs host dir and write expected output file
+            for i, arg in enumerate(cmd):
+                if arg == "-v" and i + 1 < len(cmd) and cmd[i + 1].endswith(":/outputs:rw"):
+                    host_out = cmd[i + 1][: -len(":/outputs:rw")]
+                    from pathlib import Path
+                    (Path(host_out) / "out.json").write_bytes(b'{"ok": true}')
+            proc = type("Proc", (), {"returncode": 0, "stdout": b"hello\n", "stderr": b""})()
+            return proc
+
+        monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+        res = sandbox.run(
+            "print('hello')",
+            files={"/data/in.csv": b"a,b\n1,2\n"},
+            output_paths=("/outputs/out.json",),
+            mode="docker",
+            timeout=15,
+        )
+        assert res.exit_code == 0
+        assert res.stdout.strip() == "hello"
+        assert res.files.get("/outputs/out.json") == b'{"ok": true}'
+        cmd = seen["cmd"]
+        assert "--network=none" in cmd
+        assert "--read-only" in cmd
+        assert "--cap-drop=ALL" in cmd
+        assert "--security-opt=no-new-privileges" in cmd
+        assert "--memory=1g" in cmd
+        assert "--cpus=1" in cmd
+        assert any(a.endswith(":/data:ro") for a in cmd)
+        assert any(a.endswith(":/outputs:rw") for a in cmd)
+        assert any(a.endswith(":/app:ro") for a in cmd)
+
+    def test_docker_daemon_error_125_raises_sandbox_error(self, monkeypatch):
+        monkeypatch.setattr(sandbox.shutil, "which", lambda _name: "/usr/bin/docker")
+
+        def fake_run(cmd, capture_output=True, timeout=None):
+            return type("Proc", (), {"returncode": 125, "stdout": b"", "stderr": b"daemon not running"})()
+
+        monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+        with pytest.raises(sandbox.SandboxError, match="exit 125"):
+            sandbox.run("print(1)", mode="docker", timeout=10)
+
+    def test_docker_timeout_returns_timed_out_result(self, monkeypatch):
+        monkeypatch.setattr(sandbox.shutil, "which", lambda _name: "/usr/bin/docker")
+
+        def fake_run(cmd, capture_output=True, timeout=None):
+            raise sandbox.subprocess.TimeoutExpired(cmd=cmd, timeout=timeout, output=b"part", stderr=b"")
+
+        monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+        res = sandbox.run("print(1)", mode="docker", timeout=2)
+        assert res.timed_out is True
+        assert res.exit_code is None
+        assert res.stdout == "part"
+
+    def test_docker_unsafe_script_rejected_before_docker(self, monkeypatch):
+        called = {"ran": False}
+        monkeypatch.setattr(sandbox.shutil, "which", lambda _name: called.__setitem__("ran", True) or "/usr/bin/docker")
+        with pytest.raises(ValueError, match="safety checks"):
+            sandbox.run("import socket", mode="docker", timeout=10)
+        assert called["ran"] is False

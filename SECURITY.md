@@ -17,7 +17,7 @@ We aim to acknowledge reports within 48 hours and provide a fix or mitigation pl
 GapFinder executes LLM-generated Python scripts inside an isolated execution boundary:
 
 1. **Static AST & Safety Checks (`agent/code_utils.py`):** Before any generated or repaired script runs, it is parsed and checked to reject network access (`socket`, `urllib`, `requests`, `http`), process spawning (`subprocess`, `os.system`, `os.popen`), dynamic code execution (`eval`, `exec`, `__import__`), and filesystem writes outside `/outputs`.
-2. **Remote Sandbox Isolation (`agent/sandbox.py`):** When `SANDBOX_MODE=remote` (Contree / Nebius Token Factory Sandboxes), code runs inside an ephemeral container with `networking.enabled: false`.
+2. **Remote & Docker Sandbox Isolation (`agent/sandbox.py`):** When `SANDBOX_MODE=remote` (Contree / Nebius Token Factory Sandboxes), code runs inside an ephemeral container with `networking.enabled: false`. When `SANDBOX_MODE=docker`, code runs in a local Docker container with `--network=none`, `--read-only` rootfs, `--cap-drop=ALL`, CPU/memory/PID limits, and read-only `/data` and `/app` mounts.
 3. **Local Sandbox Mode (`SANDBOX_MODE=local`):** Intended for offline development, testing, and deterministic template execution in a temporary directory. For untrusted LLM-generated code in production, always use `SANDBOX_MODE=remote` (or an isolated container).
 
 ## Data Privacy Policy
