@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GapFinder — AI fairness audit</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
 <style>
   :root{--accent:#2563eb;--ok:#16a34a;--warn:#d97706;--err:#dc2626;--mut:#6b7280;--bd:#e5e7eb;--bg:#f9fafb}
   *{box-sizing:border-box}
@@ -130,9 +131,9 @@
     <div id="res-err" class="err" style="display:none"></div>
     <div id="res-ok">
       <div class="statgrid" id="statgrid"></div>
-      <div class="card"><h2 style="font-size:16px;margin-top:0">Per-group recall</h2><div class="tablewrap"><table id="grp-recall"></table></div></div>
+      <div class="card"><h2 style="font-size:16px;margin-top:0">Per-group metrics &amp; interactive comparison</h2><div class="tablewrap"><table id="grp-recall"></table></div><div id="chart-subgroups" style="width:100%;margin-top:12px"></div></div>
       <div class="card"><h2 style="font-size:16px;margin-top:0">Flagged gaps</h2><div id="flags"></div></div>
-      <div class="card"><h2 style="font-size:16px;margin-top:0">Mitigation: before vs after</h2><div id="mit"></div></div>
+      <div class="card"><h2 style="font-size:16px;margin-top:0">Mitigation: before vs after trade-offs</h2><div id="mit"></div><div id="chart-mitigation" style="width:100%;margin-top:12px"></div></div>
       <button class="btn" id="to-report">View full report →</button>
     </div>
   </section>
@@ -360,7 +361,101 @@ async function loadResults() {
         .map(m=>`<tr><td>${m}</td><td>${fmt(b[m])}</td><td>${fmt(a[m])}</td><td>${(a[m]-b[m])!=null&&(a[m]-b[m])!=undefined&&b[m]!=null&&a[m]!=null?((a[m]-b[m])).toFixed(3):"n/a"}</td></tr>`).join("")+"</table></div>"
     : "No mitigation was run for this audit.";
   $("to-report").style.display = d.report_md ? "" : "none";
+  renderCharts(gm, mit);
   window._results = d;
+}
+
+function renderCharts(gm, mit) {
+  const subEl = $("chart-subgroups");
+  const mitEl = $("chart-mitigation");
+  if (typeof Plotly === "undefined") {
+    subEl.innerHTML = "";
+    mitEl.innerHTML = "";
+    return;
+  }
+  const groups = gm.groups || {};
+  const gNames = Object.keys(groups);
+  if (gNames.length) {
+    const metrics = [
+      ["accuracy", "Accuracy", "#2563eb"],
+      ["recall", "Recall (TPR)", "#16a34a"],
+      ["precision", "Precision", "#7c3aed"],
+      ["fpr", "FPR", "#d97706"],
+      ["selection_rate", "Selection rate", "#0891b2"],
+    ];
+    const traces = metrics.map(([key, name, color]) => ({
+      type: "bar",
+      name,
+      x: gNames.map(g => `${g} (n=${groups[g].n ?? "?"})`),
+      y: gNames.map(g => groups[g][key] != null ? +(groups[g][key] * 100).toFixed(2) : null),
+      marker: { color },
+      hovertemplate: "%{x}<br>" + name + ": %{y:.1f}%<extra></extra>",
+    }));
+    Plotly.newPlot(subEl, traces, {
+      barmode: "group",
+      height: 310,
+      margin: { t: 24, r: 16, b: 48, l: 48 },
+      yaxis: { title: "Rate (%)", range: [0, 105] },
+      legend: { orientation: "h", y: 1.15 },
+      paper_bgcolor: "rgba(0,0,0,0)",
+      plot_bgcolor: "rgba(0,0,0,0)",
+    }, { responsive: true, displayModeBar: false });
+  } else {
+    subEl.innerHTML = "";
+  }
+
+  const b = mit.before || {}, a = mit.after || {};
+  const sr = mit.seed_range || {};
+  const mKeys = ["accuracy", "equal_opportunity", "demographic_parity", "fpr_difference"]
+    .filter(m => b[m] != null || a[m] != null);
+  if (mit.method && mKeys.length) {
+    const labels = mKeys.map(m => ({
+      accuracy: "Accuracy",
+      equal_opportunity: "Equal Opportunity",
+      demographic_parity: "Demographic Parity",
+      fpr_difference: "FPR Difference",
+    }[m] || m));
+    const errFor = (bucket, m, val) => {
+      const rng = (sr[bucket] || {})[m];
+      if (!Array.isArray(rng) || rng.length < 2 || val == null) return { plus: 0, minus: 0 };
+      return { plus: Math.max(0, rng[1] - val), minus: Math.max(0, val - rng[0]) };
+    };
+    const bVals = mKeys.map(m => b[m] != null ? +b[m].toFixed(4) : null);
+    const aVals = mKeys.map(m => a[m] != null ? +a[m].toFixed(4) : null);
+    const bErr = mKeys.map((m, i) => errFor("before", m, bVals[i]));
+    const aErr = mKeys.map((m, i) => errFor("after", m, aVals[i]));
+
+    Plotly.newPlot(mitEl, [
+      {
+        type: "bar",
+        name: "Before",
+        x: labels,
+        y: bVals,
+        marker: { color: "#94a3b8" },
+        error_y: { type: "data", symmetric: false, array: bErr.map(e => e.plus), arrayminus: bErr.map(e => e.minus), visible: true },
+        hovertemplate: "%{x}<br>Before: %{y:.3f}<extra></extra>",
+      },
+      {
+        type: "bar",
+        name: "After",
+        x: labels,
+        y: aVals,
+        marker: { color: "#2563eb" },
+        error_y: { type: "data", symmetric: false, array: aErr.map(e => e.plus), arrayminus: aErr.map(e => e.minus), visible: true },
+        hovertemplate: "%{x}<br>After: %{y:.3f}<extra></extra>",
+      },
+    ], {
+      barmode: "group",
+      height: 320,
+      margin: { t: 24, r: 16, b: 56, l: 52 },
+      yaxis: { title: "Score / Gap (0–1)", rangemode: "tozero" },
+      legend: { orientation: "h", y: 1.15 },
+      paper_bgcolor: "rgba(0,0,0,0)",
+      plot_bgcolor: "rgba(0,0,0,0)",
+    }, { responsive: true, displayModeBar: false });
+  } else {
+    mitEl.innerHTML = "";
+  }
 }
 function fmt(v){ return v==null?"n/a":v.toFixed(3); }
 function label(m){ return {equal_opportunity:"Equal opportunity (recall)",demographic_parity:"Demographic parity",fpr_difference:"False-positive rate"}[m]||m; }
