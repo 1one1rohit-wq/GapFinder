@@ -45,6 +45,46 @@ PURPOSE_ENV = {
     "reporter": "MODEL_REPORTER",
 }
 
+PROVIDER_PRESETS = {
+    "nebius": {
+        "base_url": "https://api.tokenfactory.nebius.com/v1",
+        "key_envs": ("NEBIUS_API_KEY", "LLM_API_KEY"),
+        "models": DEFAULT_MODELS,
+    },
+    "openai": {
+        "base_url": "https://api.openai.com/v1",
+        "key_envs": ("LLM_API_KEY", "OPENAI_API_KEY"),
+        "models": {
+            "nano": "gpt-4o-mini",
+            "super": "gpt-4o",
+            "ultra": "gpt-4o",
+        },
+    },
+    "groq": {
+        "base_url": "https://api.groq.com/openai/v1",
+        "key_envs": ("LLM_API_KEY", "GROQ_API_KEY"),
+        "models": {
+            "nano": "llama-3.1-8b-instant",
+            "super": "llama-3.3-70b-versatile",
+            "ultra": "llama-3.3-70b-versatile",
+        },
+    },
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "key_envs": ("LLM_API_KEY", "OPENROUTER_API_KEY"),
+        "models": {
+            "nano": "meta-llama/llama-3.1-8b-instruct",
+            "super": "meta-llama/llama-3.3-70b-instruct",
+            "ultra": "anthropic/claude-3.5-sonnet",
+        },
+    },
+    "custom": {
+        "base_url": "",
+        "key_envs": ("LLM_API_KEY", "OPENAI_API_KEY", "NEBIUS_API_KEY"),
+        "models": DEFAULT_MODELS,
+    },
+}
+
 
 def ensure_output_dir(run_id: str = "dev") -> Path:
     """Create and return outputs/<run_id>."""
