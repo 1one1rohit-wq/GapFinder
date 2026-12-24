@@ -70,8 +70,41 @@ def load_coder_prompts() -> tuple[str, str]:
     return system, user
 
 
-def format_schema(schema: dict[str, str]) -> str:
-    return "\n".join(f"{col}: {dtype}" for col, dtype in schema.items())
+def format_schema(
+    schema: dict[str, str],
+    *,
+    max_cols: int = 40,
+    priority_cols: set[str] | None = None,
+) -> str:
+    """Format column -> dtype mapping, compacting wide schemas to save tokens."""
+    if len(schema) <= max_cols:
+        return "\n".join(f"{col}: {dtype}" for col, dtype in schema.items())
+
+    priority = priority_cols or set()
+    kept: list[tuple[str, str]] = []
+    rest: list[tuple[str, str]] = []
+    for col, dtype in schema.items():
+        if col in priority:
+            kept.append((col, dtype))
+        else:
+            rest.append((col, dtype))
+
+    room = max(0, max_cols - len(kept))
+    shown = kept + rest[:room]
+    omitted = rest[room:]
+    lines = [f"{col}: {dtype}" for col, dtype in shown]
+    if omitted:
+        by_dtype: dict[str, list[str]] = {}
+        for col, dtype in omitted:
+            by_dtype.setdefault(str(dtype), []).append(col)
+        summary_parts = [
+            f"{dt}: {len(cols)} (e.g. {', '.join(cols[:3])})"
+            for dt, cols in by_dtype.items()
+        ]
+        lines.append(
+            f"# ... plus {len(omitted)} more columns ({'; '.join(summary_parts)})"
+        )
+    return "\n".join(lines)
 
 
 def generate(spec, context, *, tier: str = "nano") -> str:
@@ -80,10 +113,19 @@ def generate(spec, context, *, tier: str = "nano") -> str:
     Raises CoderError on empty output. The caller (loop) checks `is_safe`.
     """
     system, user_tpl = load_coder_prompts()
+    priority_cols = {
+        str(c)
+        for c in (
+            context.get("target"),
+            context.get("sensitive"),
+            *(context.get("excluded") or []),
+        )
+        if c
+    }
     user = user_tpl.format(
         step_name=spec.name,
         step_description=spec.description,
-        schema=format_schema(context.get("schema", {})),
+        schema=format_schema(context.get("schema", {}), priority_cols=priority_cols),
         target=context.get("target", "?"),
         sensitive=context.get("sensitive", "?"),
         excluded=", ".join(context.get("excluded", [])),
