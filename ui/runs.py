@@ -136,14 +136,13 @@ def mitigation_frame(mit: dict | None) -> pd.DataFrame:
     ).set_index("metric")
 
 
-def to_html(markdown_text: str) -> str:
-    """Minimal standalone HTML export of the report (markdown in a pre block)."""
-    body = (markdown_text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-    return (
-        "<!doctype html><html><head><meta charset=\"utf-8\">"
-        "<title>GapFinder fairness audit report</title></head><body>"
-        f"<pre>{body}</pre></body></html>"
-    )
+def to_html(markdown_text: str, run_dir: str | Path | None = None) -> str:
+    """Standalone HTML export of the report (with inlined charts when run_dir is given)."""
+    from reporting import report as report_mod  # noqa: PLC0415
+
+    if run_dir is not None:
+        return report_mod.export_html(run_dir, markdown_text=markdown_text)
+    return report_mod.export_html(Path("."), markdown_text=markdown_text)
 
 
 def load_demo_results(demo_dir: str | Path) -> dict[str, str]:
@@ -160,12 +159,21 @@ def load_demo_results(demo_dir: str | Path) -> dict[str, str]:
 
 
 def package_downloads(run_dir: Path) -> bytes:
-    """Zip report.md + report.html + all JSON + run_log.json for download."""
+    """Zip report.md + standalone report.html + all JSON + run_log.json for download."""
+    from reporting import report as report_mod  # noqa: PLC0415
+
+    run_dir = Path(run_dir)
     buf = io.BytesIO()
+    seen_html = False
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for p in sorted(run_dir.glob("*")):
             if p.is_file():
                 zf.write(p, p.name)
+                if p.name == "report.html":
+                    seen_html = True
+        if not seen_html and (run_dir / "report.md").is_file():
+            standalone_html = report_mod.export_html(run_dir)
+            zf.writestr("report.html", standalone_html.encode("utf-8"))
     return buf.getvalue()
 
 
