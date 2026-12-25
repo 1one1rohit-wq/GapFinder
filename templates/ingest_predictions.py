@@ -46,6 +46,14 @@ def _norm(value) -> str:
     return str(value)
 
 
+def multiclass_label_mapping(labels):
+    """Return ({label: 0..K-1}, sorted_labels) for >2 distinct labels."""
+    uniq = sorted({_norm(v) for v in labels})
+    if len(uniq) < 2:
+        return None, uniq
+    return {v: i for i, v in enumerate(uniq)}, uniq
+
+
 def label_mapping(labels, positive_label):
     """Return {label: 0/1} for a binary label set. `labels` is a list of the
     distinct values (as strings) from the prediction column."""
@@ -111,35 +119,48 @@ def main() -> None:
         fail("missing_columns", "no rows remain after dropping missing values")
 
     target_uniq = sorted({_norm(v) for v in df[target_col].unique()})
-    if len(target_uniq) != 2:
+    if len(target_uniq) < 2:
         fail("target_not_binary",
-             f"target column {target_col!r} must be binary, found labels {target_uniq}")
+             f"target column {target_col!r} must have at least 2 classes, found {target_uniq}")
 
     pred_uniq = sorted({_norm(v) for v in df[pred_col].unique()})
-    constant = len(pred_uniq) == 1
-    if constant:
-        # All predictions the same class: degenerate but allowed. The label must
-        # be one of the target's labels so the encoding stays consistent.
-        if pred_uniq[0] not in target_uniq:
+    if len(target_uniq) > 2:
+        if not set(pred_uniq).issubset(set(target_uniq)):
             fail("label_mismatch",
-                 f"prediction labels {pred_uniq} do not match target labels {target_uniq}")
-        mapping, _ = label_mapping(target_uniq, positive_label)
-        warnings.append("predictions are constant (all the same class); "
-                        "per-group metrics will be degenerate")
-    elif len(pred_uniq) != 2:
-        fail("prediction_not_binary",
-             f"prediction column {pred_col!r} must be binary, found labels {pred_uniq}")
-    else:
-        mapping, _ = label_mapping(pred_uniq, positive_label)
-        if set(target_uniq) != set(pred_uniq):
-            fail("label_mismatch",
-                 f"target labels {target_uniq} do not match prediction labels {pred_uniq}")
-
-    positive = [k for k, v in mapping.items() if v == 1][0]
-    if positive_label is None and target_uniq != ["0", "1"]:
+                 f"prediction labels {pred_uniq} are not a subset of target labels {target_uniq}")
+        mapping, _ = multiclass_label_mapping(target_uniq)
+        positive = None
         warnings.append(
-            f"no positive_label given; assumed positive class is {positive!r} "
-            "(alphabetically-last label)")
+            f"multiclass target ({len(target_uniq)} classes) encoded as 0..{len(target_uniq) - 1}"
+        )
+        if len(pred_uniq) == 1:
+            warnings.append("predictions are constant (all the same class); "
+                            "per-group metrics will be degenerate")
+    else:
+        constant = len(pred_uniq) == 1
+        if constant:
+            # All predictions the same class: degenerate but allowed. The label must
+            # be one of the target's labels so the encoding stays consistent.
+            if pred_uniq[0] not in target_uniq:
+                fail("label_mismatch",
+                     f"prediction labels {pred_uniq} do not match target labels {target_uniq}")
+            mapping, _ = label_mapping(target_uniq, positive_label)
+            warnings.append("predictions are constant (all the same class); "
+                            "per-group metrics will be degenerate")
+        elif len(pred_uniq) != 2:
+            fail("prediction_not_binary",
+                 f"prediction column {pred_col!r} must be binary, found labels {pred_uniq}")
+        else:
+            mapping, _ = label_mapping(pred_uniq, positive_label)
+            if set(target_uniq) != set(pred_uniq):
+                fail("label_mismatch",
+                     f"target labels {target_uniq} do not match prediction labels {pred_uniq}")
+
+        positive = [k for k, v in mapping.items() if v == 1][0]
+        if positive_label is None and target_uniq != ["0", "1"]:
+            warnings.append(
+                f"no positive_label given; assumed positive class is {positive!r} "
+                "(alphabetically-last label)")
 
     y_true = np.array([mapping[_norm(v)] for v in df[target_col]], dtype=int)
     y_pred = np.array([mapping[_norm(v)] for v in df[pred_col]], dtype=int)

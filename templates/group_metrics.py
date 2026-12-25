@@ -60,29 +60,67 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30) -> dict:
             warnings.append("auroc unavailable: too few rows with valid probabilities")
     overall = {"accuracy": _as_float(overall_acc), "auroc": auroc}
 
+    classes = sorted(set(y_true.tolist()) | set(y_pred.tolist()))
+    is_multiclass = len(classes) > 2
+
     groups: dict[str, dict] = {}
+    per_class_sel: dict[str, dict[int, float]] = {}
     for group, df in preds.groupby("group", sort=True):
         g = str(group)
         n = int(len(df))
         yt = df["y_true"].astype(int)
         yp = df["y_pred"].astype(int)
-        tp = int(((yt == 1) & (yp == 1)).sum())
-        fp = int(((yt == 0) & (yp == 1)).sum())
-        fn = int(((yt == 1) & (yp == 0)).sum())
-        tn = int(((yt == 0) & (yp == 0)).sum())
 
-        accuracy = _as_float((tp + tn) / n) if n else None
-        recall = _as_float(tp / (tp + fn)) if (tp + fn) else None
-        precision = _as_float(tp / (tp + fp)) if (tp + fp) else None
-        fpr = _as_float(fp / (fp + tn)) if (fp + tn) else None
-        selection_rate = _as_float((tp + fp) / n) if n else None
+        if not is_multiclass:
+            tp = int(((yt == 1) & (yp == 1)).sum())
+            fp = int(((yt == 0) & (yp == 1)).sum())
+            fn = int(((yt == 1) & (yp == 0)).sum())
+            tn = int(((yt == 0) & (yp == 0)).sum())
 
-        if n < min_n:
-            warnings.append(f"unreliable_group: group {g!r} has n={n} (<{min_n})")
-        if recall is None:
-            warnings.append(f"group {g!r} has no positives; recall is null")
-        if fpr is None:
-            warnings.append(f"group {g!r} has no negatives; fpr is null")
+            accuracy = _as_float((tp + tn) / n) if n else None
+            recall = _as_float(tp / (tp + fn)) if (tp + fn) else None
+            precision = _as_float(tp / (tp + fp)) if (tp + fp) else None
+            fpr = _as_float(fp / (fp + tn)) if (fp + tn) else None
+            selection_rate = _as_float((tp + fp) / n) if n else None
+
+            if n < min_n:
+                warnings.append(f"unreliable_group: group {g!r} has n={n} (<{min_n})")
+            if recall is None:
+                warnings.append(f"group {g!r} has no positives; recall is null")
+            if fpr is None:
+                warnings.append(f"group {g!r} has no negatives; fpr is null")
+        else:
+            accuracy = _as_float((yt == yp).mean()) if n else None
+            recalls: list[float] = []
+            precisions: list[float] = []
+            fprs: list[float] = []
+            sels: dict[int, float] = {}
+            for cls in classes:
+                tp = int(((yt == cls) & (yp == cls)).sum())
+                fp = int(((yt != cls) & (yp == cls)).sum())
+                fn = int(((yt == cls) & (yp != cls)).sum())
+                tn = int(((yt != cls) & (yp != cls)).sum())
+                if (tp + fn) > 0:
+                    recalls.append(tp / (tp + fn))
+                if (tp + fp) > 0:
+                    precisions.append(tp / (tp + fp))
+                if (fp + tn) > 0:
+                    fprs.append(fp / (fp + tn))
+                if n > 0:
+                    sels[cls] = (tp + fp) / n
+
+            recall = _as_float(sum(recalls) / len(recalls)) if recalls else None
+            precision = _as_float(sum(precisions) / len(precisions)) if precisions else None
+            fpr = _as_float(sum(fprs) / len(fprs)) if fprs else None
+            selection_rate = _as_float(max(sels.values())) if sels else None
+            per_class_sel[g] = sels
+
+            if n < min_n:
+                warnings.append(f"unreliable_group: group {g!r} has n={n} (<{min_n})")
+            if recall is None:
+                warnings.append(f"group {g!r} has no positives; recall is null")
+            if fpr is None:
+                warnings.append(f"group {g!r} has no negatives; fpr is null")
 
         groups[g] = {
             "n": n,
@@ -111,9 +149,38 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30) -> dict:
         gap = vals[higher] - vals[lower]
         return {"gap": _as_float(gap), "worse_group": worse, "better_group": better}
 
+    if not is_multiclass:
+        dp_gap = _gap("selection_rate", "demographic parity (selection rate)",
+                      _worse_is_higher["demographic_parity"])
+    else:
+        # Worst-case one-vs-rest selection-rate disparity across all classes.
+        if len(per_class_sel) < 2:
+            warnings.append(
+                f"demographic parity (selection rate): not computed ({len(per_class_sel)} usable group(s))"
+            )
+            dp_gap = {"gap": None, "worse_group": None, "better_group": None}
+        else:
+            best_dp: tuple[float, str, str] | None = None
+            for cls in classes:
+                vals = {g: sels[cls] for g, sels in per_class_sel.items() if cls in sels}
+                if len(vals) < 2:
+                    continue
+                higher = max(vals, key=vals.get)
+                lower = min(vals, key=vals.get)
+                g_val = vals[higher] - vals[lower]
+                if best_dp is None or g_val > best_dp[0]:
+                    best_dp = (g_val, lower, higher)
+            if best_dp is None:
+                dp_gap = {"gap": None, "worse_group": None, "better_group": None}
+            else:
+                dp_gap = {
+                    "gap": _as_float(best_dp[0]),
+                    "worse_group": best_dp[1],
+                    "better_group": best_dp[2],
+                }
+
     gaps = {
-        "demographic_parity": _gap("selection_rate", "demographic parity (selection rate)",
-                                   _worse_is_higher["demographic_parity"]),
+        "demographic_parity": dp_gap,
         "equal_opportunity": _gap("recall", "equal opportunity (recall)",
                                   _worse_is_higher["equal_opportunity"]),
         "fpr_difference": _gap("fpr", "false-positive rate",

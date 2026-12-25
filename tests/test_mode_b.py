@@ -254,3 +254,46 @@ class TestModeBPipeline:
         assert number_validator.validate(res.report_md, merged) == []
         assert "## Scope of this audit" in res.report_md
         assert "SHAP" in res.report_md and "reweighting" in res.report_md
+
+
+class TestMulticlassModeB:
+    def test_multiclass_label_mapping_helper(self):
+        mapping, uniq = INGEST.multiclass_label_mapping(["tier_c", "tier_a", "tier_b"])
+        assert uniq == ["tier_a", "tier_b", "tier_c"]
+        assert mapping == {"tier_a": 0, "tier_b": 1, "tier_c": 2}
+
+    def test_ingest_predictions_accepts_multiclass_in_sandbox(self, tmp_path, monkeypatch):
+        from agent import config
+
+        monkeypatch.setattr(config, "OUTPUTS_ROOT", tmp_path)
+        monkeypatch.setenv("GAPFINDER_RUN_ID", "mc-ingest")
+        monkeypatch.setenv("SANDBOX_MODE", "local")
+
+        df = pd.DataFrame({
+            "truth": ["low", "med", "high", "low", "med", "high"] * 12,
+            "pred": (["low", "med", "high", "low", "med", "high"] * 6)
+            + (["low", "med", "low", "low", "med", "low"] * 6),
+            "group": ["A"] * 36 + ["B"] * 36,
+        })
+        csv_path = tmp_path / "mc_preds.csv"
+        df.to_csv(csv_path, index=False)
+        cfg = {"mode": "predictions", "target_col": "truth", "pred_col": "pred",
+               "sensitive_col": "group"}
+        files = {
+            "/data/mc_preds.csv": csv_path.read_bytes(),
+            "/data/config.json": json.dumps(cfg).encode("utf-8"),
+        }
+        ctx = {"files": files, "schema": {}, "target": "truth", "sensitive": "group", "excluded": []}
+        res = loop.run_step(specs.ingest_predictions_spec(), ctx, max_retries=0, sandbox_func=sandbox.run)
+        assert res.ok, res.stderr
+        ingest = json.loads(res.files["ingest_report.json"])
+        assert ingest["positive_class"] is None
+        assert any("multiclass target (3 classes)" in w for w in ingest["warnings"])
+        files["/data/predictions.csv"] = res.files["predictions.csv"]
+
+        gm_res = loop.run_step(specs.group_metrics_spec(), ctx, max_retries=0, sandbox_func=sandbox.run)
+        assert gm_res.ok, gm_res.stderr
+        gm = json.loads(gm_res.files["group_metrics.json"])
+        assert gm["groups"]["A"]["recall"] == pytest.approx(1.0)
+        assert gm["groups"]["B"]["recall"] == pytest.approx(2 / 3)
+        assert gm["gaps"]["equal_opportunity"]["gap"] == pytest.approx(1 / 3)
