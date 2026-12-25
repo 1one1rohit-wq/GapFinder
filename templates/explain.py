@@ -31,6 +31,8 @@ from sklearn.preprocessing import StandardScaler
 SEED = 42
 EXPLAIN_SEED = 20250925
 MAX_ROWS = 500
+MAX_SHAP_FEATURES = 200
+MAX_CARDINALITY = 50
 
 warnings: list[str] = []
 
@@ -209,8 +211,48 @@ def association_with_sensitive(feature_series, sensitive_series) -> float:
     return association_cat_cat(feat.astype(str), sens.astype(str))
 
 
-def _mean_abs_shap(model, X_sample: pd.DataFrame):
-    """Return per-column mean |SHAP|, or None if shap is unusable."""
+def _high_cardinality_columns(
+    columns, col_source: dict[str, str], max_cardinality: int
+) -> dict[str, int]:
+    """Return {source_column: encoded_count} for columns exceeding max_cardinality."""
+    counts: dict[str, int] = {}
+    for col in columns:
+        src = col_source.get(col, col)
+        counts[src] = counts.get(src, 0) + 1
+    return {src: cnt for src, cnt in counts.items() if cnt > max_cardinality}
+
+
+def _mean_abs_shap(
+    model,
+    X_sample: pd.DataFrame,
+    col_source: dict[str, str] | None = None,
+    max_features: int = MAX_SHAP_FEATURES,
+    max_cardinality: int = MAX_CARDINALITY,
+):
+    """Return per-column mean |SHAP|, or None if shap is guarded out or unusable."""
+    n_rows, n_features = X_sample.shape
+    if n_rows == 0 or n_features == 0:
+        warnings.append(
+            f"skipped SHAP: empty feature matrix ({n_rows}x{n_features}); "
+            "falling back to permutation importance"
+        )
+        return None
+    if max_features is not None and n_features > max_features:
+        warnings.append(
+            f"skipped SHAP: encoded feature count ({n_features}) exceeds "
+            f"max_features={max_features}; falling back to permutation importance"
+        )
+        return None
+    if col_source and max_cardinality is not None:
+        high_card = _high_cardinality_columns(X_sample.columns, col_source, max_cardinality)
+        if high_card:
+            detail = ", ".join(f"{k} ({v} categories)" for k, v in sorted(high_card.items()))
+            warnings.append(
+                f"skipped SHAP: high-cardinality one-hot column(s) exceed "
+                f"max_cardinality={max_cardinality} [{detail}]; "
+                "falling back to permutation importance"
+            )
+            return None
     try:
         import shap
     except Exception as exc:
@@ -226,10 +268,43 @@ def _mean_abs_shap(model, X_sample: pd.DataFrame):
         else:
             explainer = shap.TreeExplainer(model)
             values = explainer(samples)
-        raw = np.asarray(values.values)
+        raw = np.asarray(values.values if hasattr(values, "values") else values)
         if raw.ndim == 3:
-            raw = raw[:, :, 1]
+            if raw.shape[2] == 2:
+                raw = raw[:, :, 1]
+            elif raw.shape[2] == 1:
+                raw = raw[:, :, 0]
+            else:
+                warnings.append(
+                    f"SHAP returned unexpected 3D shape {raw.shape}; "
+                    "falling back to permutation importance"
+                )
+                return None
+        if raw.ndim != 2 or raw.shape != (n_rows, n_features):
+            warnings.append(
+                f"SHAP returned unexpected shape {raw.shape} for input "
+                f"({n_rows}, {n_features}); falling back to permutation importance"
+            )
+            return None
         mean_abs = np.abs(raw).mean(axis=0)
+        if mean_abs.shape != (n_features,) or not np.all(np.isfinite(mean_abs)):
+            warnings.append(
+                "SHAP returned non-finite or misaligned importance values; "
+                "falling back to permutation importance"
+            )
+            return None
+    except MemoryError as exc:
+        warnings.append(
+            f"SHAP computation ran out of memory ({exc or 'MemoryError'}); "
+            "falling back to permutation importance"
+        )
+        return None
+    except (ValueError, IndexError, TypeError, AttributeError) as exc:
+        warnings.append(
+            f"SHAP computation failed due to shape or value error ({exc}); "
+            "falling back to permutation importance"
+        )
+        return None
     except Exception as exc:
         warnings.append(f"shap computation failed ({exc}); using permutation importance")
         return None
@@ -246,18 +321,56 @@ def permutation_importance_fallback(model, Xtr, ytr, Xte, yte, feature_names):
         return {}
 
 
+def aggregate_importances(
+    importance_map: dict[str, float], col_source: dict[str, str]
+) -> dict[str, float]:
+    """Aggregate one-hot encoded feature importances back to source column names."""
+    aggregated: dict[str, float] = {}
+    for col, val in importance_map.items():
+        src = col_source.get(col, col)
+        aggregated[src] = aggregated.get(src, 0.0) + float(val)
+    return aggregated
+
+
+def _reconstruct_category(x_sample: pd.DataFrame, dummy_cols: list[str]) -> pd.Series:
+    """Reconstruct a single categorical Series from one-hot encoded columns."""
+    sub = x_sample[dummy_cols]
+    row_sums = sub.sum(axis=1)
+    cats = sub.idxmax(axis=1).astype(str)
+    if (row_sums == 0).any():
+        cats = cats.where(row_sums != 0, "__other__")
+    return cats
+
+
 def make_summary(best, ctx, importance_map, x_sample: pd.DataFrame, sens_sample) -> dict:
-    feature_series = {c: x_sample[c] for c in x_sample.columns}
-    cols = [c for c in feature_series if c in importance_map]
-    top = sorted(cols, key=lambda c: importance_map[c], reverse=True)[:10]
+    col_source = ctx.get("col_source", {})
+    present_map = {c: importance_map[c] for c in x_sample.columns if c in importance_map}
+    agg_importance = aggregate_importances(present_map, col_source)
+
+    source_cols: dict[str, list[str]] = {}
+    for c in x_sample.columns:
+        if c in importance_map:
+            src = col_source.get(c, c)
+            source_cols.setdefault(src, []).append(c)
+
+    top = sorted(agg_importance, key=lambda s: agg_importance[s], reverse=True)[:10]
     top_features = []
-    for c in top:
-        source = ctx["col_source"].get(c, c)
-        assoc = association_with_sensitive(feature_series[c], sens_sample)
+    for src in top:
+        cols = source_cols[src]
+        if len(cols) == 1 and cols[0] == src:
+            series = x_sample[src]
+        else:
+            series = _reconstruct_category(x_sample, cols)
+        assoc = association_with_sensitive(series, sens_sample)
+        if not np.isfinite(assoc):
+            assoc = 0.0
+        val = float(agg_importance[src])
+        if not np.isfinite(val):
+            val = 0.0
         top_features.append({
-            "feature": c,
-            "source_column": source,
-            "value": float(importance_map[c]),
+            "feature": src,
+            "source_column": src,
+            "value": val,
             "association": round(float(assoc), 4),
             "possible_proxy": bool(assoc >= 0.3),
         })
@@ -307,7 +420,7 @@ def main() -> None:
     else:
         X_sample, sens_sample, sample_idx = ctx["X_test"], sens, np.arange(n)
 
-    mean_abs = _mean_abs_shap(model, X_sample)
+    mean_abs = _mean_abs_shap(model, X_sample, col_source=ctx["col_source"])
     method = "shap"
     if mean_abs is not None:
         importance_map = dict(zip(ctx["X_test"].columns, mean_abs))
@@ -327,7 +440,8 @@ def main() -> None:
         save_bar_plot(summary["top_features"], method=method)
 
     proxies = [f["feature"] for f in summary["top_features"] if f["possible_proxy"]]
-    print(f"explain: model={best}, top={summary['top_features'][0]['feature']}"
+    top_name = summary["top_features"][0]["feature"] if summary["top_features"] else "none"
+    print(f"explain: model={best}, top={top_name}"
           f" proxies={proxies if proxies else 'none'}")
 
 
