@@ -65,6 +65,37 @@ class TestThresholdEdges:
         assert out["primary_gap"]["metric"] == "equal_opportunity"
         assert "demographic_parity" not in flags  # below 0.05 -> not flagged
 
+    def test_group_values_are_preserved_in_flag(self):
+        group_values = [
+            {"group": "C", "value": 0.2},
+            {"group": "B", "value": 0.3},
+            {"group": "A", "value": 0.4},
+        ]
+        out = FLAG.compute_flags(_gm({
+            "equal_opportunity": {
+                "gap": 0.2,
+                "worse_group": "C",
+                "better_group": "A",
+                "group_values": group_values,
+            },
+        }), {})
+
+        assert out["flags"][0]["group_values"] == group_values
+        assert out["primary_gap"]["group_values"] == group_values
+
+    def test_legacy_gap_without_group_values_remains_compatible(self):
+        out = FLAG.compute_flags(_gm({
+            "equal_opportunity": {
+                "gap": 0.2,
+                "worse_group": "B",
+                "better_group": "A",
+            },
+        }), {})
+
+        assert set(out["flags"][0]) == {
+            "metric", "gap", "severity", "worse_group", "better_group"
+        }
+
     def test_sorted_by_severity_then_gap(self):
         out = FLAG.compute_flags(_gm({
             "a": {"gap": 0.06, "worse_group": "X", "better_group": "Y"},

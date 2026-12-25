@@ -49,13 +49,16 @@ def compute_flags(group_metrics: dict, thresholds: dict) -> dict:
         severity = severity_for(float(gap), thresholds)
         if severity is None:
             continue
-        flags.append({
+        flag = {
             "metric": metric,
             "gap": float(gap),
             "severity": severity,
             "worse_group": detail.get("worse_group"),
             "better_group": detail.get("better_group"),
-        })
+        }
+        if isinstance(detail.get("group_values"), list):
+            flag["group_values"] = detail["group_values"]
+        flags.append(flag)
 
     # severity rank: HIGH > MEDIUM; then larger gap first.
     rank = {"HIGH": 2, "MEDIUM": 1, "OK": 0, "LOW": 0}

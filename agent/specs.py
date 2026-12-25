@@ -57,10 +57,36 @@ def _json_of(files: dict[str, bytes], name: str):
         return None
 
 
+def _group_values_errors(value, path: str) -> list[str]:
+    """Validate optional worst-to-best subgroup ranking metadata."""
+    import math
+
+    if not isinstance(value, list):
+        return [f"{path} must be a list"]
+
+    errors = []
+    for i, item in enumerate(value):
+        item_path = f"{path}[{i}]"
+        if not isinstance(item, dict):
+            errors.append(f"{item_path} must be an object")
+            continue
+
+        group = item.get("group")
+        if not isinstance(group, str) or not group.strip():
+            errors.append(f"{item_path}.group must be a non-empty string")
+
+        number = item.get("value")
+        if (isinstance(number, bool) or not isinstance(number, (int, float))
+                or not math.isfinite(number)):
+            errors.append(f"{item_path}.value must be a finite number")
+
+    return errors
+
+
 def _group_metrics_post_check(files: dict[str, bytes]) -> list[str]:
     """Deep schema check for group_metrics.json (docs/03-metrics-engine.md):
-    groups is a dict group -> {n, accuracy, recall, precision, fpr,
-    selection_rate}; gaps is a dict metric -> {gap, worse_group, better_group};
+    groups is a dict group -> metrics; gaps contain gap and extreme groups.
+    Optional group_values lists finite subgroup values worst-to-best.
     overall has accuracy (auroc optional)."""
     parsed = _json_of(files, "group_metrics.json")
     if not isinstance(parsed, dict):
@@ -79,6 +105,12 @@ def _group_metrics_post_check(files: dict[str, bytes]) -> list[str]:
         for metric, detail in gaps.items():
             if not isinstance(detail, dict) or "gap" not in detail:
                 errors.append(f"group_metrics.json gaps.{metric} must be a dict with 'gap'")
+                continue
+            if "group_values" in detail:
+                errors.extend(_group_values_errors(
+                    detail["group_values"],
+                    f"group_metrics.json gaps.{metric}.group_values",
+                ))
     overall = parsed.get("overall")
     if not isinstance(overall, dict) or "accuracy" not in overall:
         errors.append("group_metrics.json overall must be a dict with 'accuracy'")
@@ -107,6 +139,12 @@ def _flag_post_check(files: dict[str, bytes]) -> list[str]:
     flags = parsed.get("flags")
     if not isinstance(flags, list):
         errors.append("flags.json flags must be a list")
+    else:
+        for i, flag in enumerate(flags):
+            if isinstance(flag, dict) and "group_values" in flag:
+                errors.extend(_group_values_errors(
+                    flag["group_values"], f"flags.json flags[{i}].group_values"
+                ))
     primary = parsed.get("primary_gap")
     if primary is not None and not isinstance(primary, dict):
         errors.append("flags.json primary_gap must be a dict or null")
@@ -208,8 +246,11 @@ def group_metrics_spec() -> StepSpec:
             "write group_metrics.json: overall accuracy/AUROC, per-group "
             "accuracy/recall/precision/FPR/selection-rate with n, and three gaps "
             "(demographic_parity, equal_opportunity, fpr_difference) each with "
-            "worse_group and better_group. Null (never NaN) for undefined "
-            "metrics, plus warnings for n<min_n groups."
+            "worse_group and better_group. Each gap may also include optional "
+            "group_values metadata: all usable subgroup values sorted worst-to-best "
+            "(ascending for demographic parity/equal opportunity, descending for "
+            "FPR difference). Null (never NaN) for undefined metrics, plus "
+            "warnings for n<min_n groups."
         ),
         input_files=["/data/predictions.csv", "/data/model_metrics.json", "/data/config.json"],
         expected_outputs={
@@ -251,7 +292,8 @@ def flag_spec() -> StepSpec:
         description=(
             "Read group_metrics.json and threshold config (defaults medium 0.05, "
             "high 0.10) and write flags.json: flags (metric, gap, severity, "
-            "worse_group, better_group), warnings, primary_gap (largest flagged)."
+            "worse_group, better_group, and optional group_values ranking metadata), "
+            "warnings, primary_gap (largest flagged)."
         ),
         input_files=["/data/group_metrics.json", "/data/config.json"],
         expected_outputs={

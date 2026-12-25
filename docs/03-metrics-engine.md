@@ -44,14 +44,66 @@ Let group `g` have confusion matrix values TP, FP, TN, FN.
 ```json
 {
   "model": "gradient_boosting",
-  "overall": {"accuracy": 0.0, "auroc": 0.0},
+  "overall": {"accuracy": 0.75, "auroc": 0.80},
   "groups": {
-    "Female": {"n": 0, "accuracy": 0.0, "recall": 0.0, "precision": 0.0, "fpr": 0.0, "selection_rate": 0.0},
-    "Male":   {"n": 0, "accuracy": 0.0, "recall": 0.0, "precision": 0.0, "fpr": 0.0, "selection_rate": 0.0}
+    "Female": {"n": 100, "accuracy": 0.75, "recall": 0.50, "precision": 0.70, "fpr": 0.10, "selection_rate": 0.30},
+    "Male":   {"n": 100, "accuracy": 0.75, "recall": 0.60, "precision": 0.70, "fpr": 0.40, "selection_rate": 0.40},
+    "Other":  {"n": 100, "accuracy": 0.75, "recall": 0.80, "precision": 0.70, "fpr": 0.20, "selection_rate": 0.50}
   },
-  "gaps": {"demographic_parity": 0.0, "equal_opportunity": 0.0, "fpr_difference": 0.0}
+  "gaps": {
+    "demographic_parity": {
+      "gap": 0.20,
+      "worse_group": "Female",
+      "better_group": "Other",
+      "group_values": [
+        {"group": "Female", "value": 0.30},
+        {"group": "Male", "value": 0.40},
+        {"group": "Other", "value": 0.50}
+      ]
+    },
+    "equal_opportunity": {
+      "gap": 0.30,
+      "worse_group": "Female",
+      "better_group": "Other",
+      "group_values": [
+        {"group": "Female", "value": 0.50},
+        {"group": "Male", "value": 0.60},
+        {"group": "Other", "value": 0.80}
+      ]
+    },
+    "fpr_difference": {
+      "gap": 0.30,
+      "worse_group": "Male",
+      "better_group": "Female",
+      "group_values": [
+        {"group": "Male", "value": 0.40},
+        {"group": "Other", "value": 0.20},
+        {"group": "Female", "value": 0.10}
+      ]
+    }
+  }
 }
 ```
+
+
+### Multi-category subgroup ranking
+
+Each gap retains the backward-compatible `gap`, `worse_group`, and
+`better_group` fields. It may also include `group_values`, an optional list
+containing every subgroup with a usable value for that metric.
+
+Entries are ordered from worst to best:
+
+- Demographic parity and equal opportunity: ascending metric value.
+- FPR difference: descending metric value.
+- Equal values use the group name as a deterministic tie-breaker.
+- Groups whose metric is undefined are omitted from the ranking.
+- If fewer than two usable values exist, the gap and extreme-group fields
+  remain null; any available subgroup values may still be included.
+
+The same optional `group_values` metadata is propagated into corresponding
+flag entries and displayed in reports. Older data without this field remains
+valid.
 
 ## Done When
 

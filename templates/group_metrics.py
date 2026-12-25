@@ -137,9 +137,26 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30) -> dict:
 
     def _gap(key: str, label: str, worse_is_higher: bool) -> dict:
         vals = {g: m[key] for g, m in groups.items() if m[key] is not None}
+        group_values = [
+            {"group": group, "value": _as_float(value)}
+            for group, value in sorted(
+                vals.items(),
+                key=lambda item: (
+                    -item[1] if worse_is_higher else item[1],
+                    item[0],
+                ),
+            )
+        ]
+
         if len(vals) < 2:
             warnings.append(f"{label}: not computed ({len(vals)} usable group(s))")
-            return {"gap": None, "worse_group": None, "better_group": None}
+            return {
+                "gap": None,
+                "worse_group": None,
+                "better_group": None,
+                "group_values": group_values,
+            }
+
         higher = max(vals, key=vals.get)
         lower = min(vals, key=vals.get)
         if worse_is_higher:
@@ -147,7 +164,12 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30) -> dict:
         else:
             worse, better = lower, higher
         gap = vals[higher] - vals[lower]
-        return {"gap": _as_float(gap), "worse_group": worse, "better_group": better}
+        return {
+            "gap": _as_float(gap),
+            "worse_group": worse,
+            "better_group": better,
+            "group_values": group_values,
+        }
 
     if not is_multiclass:
         dp_gap = _gap("selection_rate", "demographic parity (selection rate)",
