@@ -42,6 +42,42 @@ _YEARS = set(range(2000, 2101))
 RAW_TOL = 0.001
 PCT_TOL = 0.06
 
+COST_HEADING = "## Reproducibility & Cost"
+COST_HEADER = "| Stage | Model tiers | Prompt tokens | Completion tokens | Est. cost (USD) | Duration (s) |"
+
+
+def cost_rows(data: dict) -> list[str]:
+    """Canonical display values read from persisted per-stage measurements."""
+    stages = {}
+    for entry in data.get("run_log") or []:
+        if entry.get("step") and isinstance(entry.get("stage_totals"), dict):
+            stages[entry["step"]] = entry["stage_totals"]
+    rows = []
+    for stage, values in stages.items():
+        cost = values.get("estimated_cost_usd")
+        cost_text = "unknown" if cost is None else f"{cost:.6f}"
+        tiers = ", ".join(values.get("tiers") or []) or "template"
+        prompt = str(values["prompt_tokens"]) if values.get("usage_complete", True) else "unknown"
+        completion = str(values["completion_tokens"]) if values.get("usage_complete", True) else "unknown"
+        rows.append(f"| {stage} | {tiers} | {prompt} | "
+                    f"{completion} | {cost_text} | {values['duration_s']:.3f} |")
+    return rows
+
+
+def _validate_cost_table(text: str, data: dict) -> list[str]:
+    if COST_HEADING not in text:
+        return []
+    if text.count(COST_HEADING) != 1:
+        return ["duplicate stage cost table"]
+    section = text.split(COST_HEADING, 1)[1].split("\n## ", 1)[0]
+    actual = [line.strip() for line in section.splitlines() if line.strip().startswith("|")]
+    expected = cost_rows(data)
+    # Exact column/stage matching prevents the generic structural allowlist or
+    # percentage tolerance from accepting fake counts or sub-cent cost figures.
+    if expected and actual == [COST_HEADER, "|---|---|---:|---:|---:|---:|", *expected]:
+        return []
+    return ["untraceable stage cost table"] if actual or expected else []
+
 
 def extract_numbers(text: str) -> list[tuple[str, float, bool]]:
     """Return [(token, value, is_percent), ...] for every number in `text`."""
@@ -110,7 +146,7 @@ def validate(report_text: str, data: dict) -> list[str]:
     config, ingest_report).
     """
     allowed = allowed_set(data)
-    unmatched: list[str] = []
+    unmatched: list[str] = _validate_cost_table(report_text, data)
     for token, value, is_pct in extract_numbers(report_text):
         if is_pct:
             # percentages must always be traceable to a JSON value; the

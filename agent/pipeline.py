@@ -238,7 +238,7 @@ def run_audit(
     emit({"type": "step_start", "step": "profile"})
     profile_res = loop.run_step(
         specs.profile_spec(data_ref),
-        {"files": files, "schema": initial_schema, "target": cfg.get("target_col", "?"),
+        {"run_id": rid, "files": files, "schema": initial_schema, "target": cfg.get("target_col", "?"),
          "sensitive": cfg.get("sensitive_col", "?"), "excluded": []},
         max_retries=3, sandbox_func=sandbox_func, use_template=template_mode,
         on_attempt=emit_attempt,
@@ -256,7 +256,11 @@ def run_audit(
     profile = json.loads(profile_res.files["profile.json"])
 
     # ---- Step 2: plan ----
-    plan = planner.plan_for(profile, cfg, chat=chat)
+    with llm.usage_scope("plan", rid) as usage:
+        plan_started = time.monotonic()
+        plan = planner.plan_for(profile, cfg, chat=chat)
+        loop.record_stage("plan", "generated" if usage else "template",
+                          time.monotonic() - plan_started, usage, ok=not bool(plan.get("error")))
     if plan.get("error"):
         result.ok = False
         result.error = _friendly_error(plan["error"], profile)
@@ -266,6 +270,7 @@ def run_audit(
 
     schema = profile.get("columns") or {}
     context = {
+        "run_id": rid,
         "files": files,
         "schema": schema,
         "target": cfg.get("target_col", "?"),
@@ -318,7 +323,18 @@ def run_audit(
     # ---- Report ----
     facts = report_mod.load_facts(run_dir)
     emit({"type": "report_start"})
-    report_md, source = report_mod.generate_report(facts, cfg, chat=chat)
+    with llm.usage_scope("report", rid) as usage:
+        report_started = time.monotonic()
+        report_md, source = report_mod.generate_report(facts, cfg, chat=chat)
+        loop.record_stage("report", "generated" if source == "llm" else "template",
+                          time.monotonic() - report_started, usage)
+    # Refresh after reporter calls have finished, so the table includes its own
+    # retries, tokens and generation latency without another model request.
+    facts = report_mod.load_facts(run_dir)
+    report_md = report_mod.with_cost_table(report_md, facts)
+    if report_mod.number_validator.validate(report_md, {"config": cfg, **facts}):
+        report_md = report_mod.template_report(facts, cfg)
+        source = "template"
     (run_dir / "report.md").write_text(report_md, encoding="utf-8")
     emit({"type": "report_end", "source": source})
 

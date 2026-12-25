@@ -32,7 +32,7 @@ CHART_FILES = (
 
 FACT_FILES = (
     "config", "profile", "model_metrics", "group_metrics", "shap_summary",
-    "flags", "mitigation_results", "ingest_report",
+    "flags", "mitigation_results", "ingest_report", "run_log",
 )
 
 
@@ -52,7 +52,9 @@ def load_facts(run_dir: Path) -> dict:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             continue
-        if isinstance(data, dict):
+        if name == "run_log" and isinstance(data, list):
+            facts[name] = data
+        elif isinstance(data, dict):
             facts[name] = data
             for k, v in data.items():
                 merged[k] = v
@@ -267,7 +269,27 @@ def template_report(facts: dict, config: dict | None = None) -> str:
         )
         lines.append("")
 
-    return "\n".join(lines)
+    return with_cost_table("\n".join(lines), facts)
+
+
+def with_cost_table(markdown: str, facts: dict) -> str:
+    """Append deterministic telemetry to either reporter or template output."""
+    heading = number_validator.COST_HEADING
+    # Replace our previous table while preserving any following report sections.
+    if heading in markdown:
+        before, after = markdown.split(heading, 1)
+        tail = after.split("\n## ", 1)
+        markdown = before.rstrip() + ("\n## " + tail[1] if len(tail) == 2 else "")
+    rows = number_validator.cost_rows(facts)
+    if not rows:
+        return markdown
+    table = "\n".join([heading, "", number_validator.COST_HEADER,
+                       "|---|---|---:|---:|---:|---:|", *rows])
+    note = ("Estimates use configured per-model USD rates; unknown means pricing or usage "
+            "was unavailable. Durations include generation/repair, sandbox and validation "
+            "for audit stages, and generation for the report. Parallel stage durations "
+            "overlap and are not total run wall time.")
+    return markdown.rstrip() + "\n\n" + table + "\n\n" + note + "\n"
 
 
 def _extract_section(heading: str, text: str) -> str | None:
@@ -348,7 +370,7 @@ def generate_report(facts: dict, config: dict | None = None, *, chat=None) -> tu
             raw = chat_fn("super", system, user, purpose="reporter", max_tokens=4096)
         except Exception:
             return template_report(facts, config), "template"
-        report = raw.strip()
+        report = with_cost_table(raw.strip(), facts)
         unmatched = number_validator.validate(report, merged_data)
         if not unmatched:
             return report, "llm"

@@ -260,6 +260,11 @@ class TestPipeline:
         assert (res.run_dir / "profile.json").exists()
         assert any(e["type"] == "step_start" for e in events)
         assert any(e["type"] == "done" for e in events)
+        facts = report_mod.load_facts(res.run_dir)
+        stages = {entry["step"] for entry in facts["run_log"] if "stage_totals" in entry}
+        assert {"profile", "baseline", "group_metrics", "explain", "flag", "mitigate", "report"} <= stages
+        assert number_validator.COST_HEADING in res.report_md
+        assert number_validator.validate(res.report_md, facts) == []
 
     def test_audit_mode_b(self, offline_env, tmp_path):
         from tests.make_synthetic import make_predictions, make_synthetic

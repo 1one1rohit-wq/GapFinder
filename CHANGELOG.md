@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Persist per-stage prompt/completion tokens, model cost estimates and latency in `run_log.json`, including repair and reporter calls. Render a traceable Reproducibility & Cost report table with configurable per-model USD rates and strict cell validation.
+
 ### Added
 - Structured, exact search/replace repair responses with atomic application and one automatic full-script fallback. Repaired scripts pass the existing static safety check before sandbox execution.
 

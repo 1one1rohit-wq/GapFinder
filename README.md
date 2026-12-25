@@ -161,6 +161,22 @@ cp .env.example .env             # Fill in NEBIUS_API_KEY and NEBIUS_PROJECT_ID
 python scripts/run_audit.py data/credit.csv --target default --sensitive sex --agentic --run-id live_credit
 ```
 
+### Per-stage usage and costs
+
+Each attempt in `run_log.json` now includes disjoint prompt/completion token
+counts, estimated USD cost and latency, plus `stage_totals` covering all attempts
+of that stage. The final **Reproducibility & Cost** table includes planning and
+report generation, along with the audit stages. The reporter's own calls are
+included after generation finishes. Parallel stage durations overlap and must
+not be added to infer total run wall time.
+
+Set `LLM_PRICING_JSON` to a JSON map from exact model IDs (including purpose
+overrides) to `prompt_per_million` and `completion_per_million` USD rates; see
+`.env.example` for the format. The supplied rates are saved with each call in
+`usage.json` for reproducibility. Missing or invalid pricing is **unknown**,
+not free. Template-only stages record zero tokens and zero model cost. Missing
+API token counts also display as unknown. Sandbox charges are not estimated.
+
 ### 5. Run the Test Suite
 
 ```bash

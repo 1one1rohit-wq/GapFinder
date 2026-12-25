@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import coder, code_utils, config, llm, repair, sandbox, validate, specs, script_diff
+from . import coder, code_utils, config, llm, repair, sandbox, validate, specs, script_diff, telemetry
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ class _FailBox:
 
 
 def _append_runlog(entry: dict) -> None:
-    path = config.ensure_output_dir(config.run_id()) / "run_log.json"
+    path = config.ensure_output_dir(llm.current_run_id()) / "run_log.json"
     data: list = []
     with _runlog_lock:
         if path.exists():
@@ -55,6 +55,8 @@ def _append_runlog(entry: dict) -> None:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except Exception:  # pragma: no cover - corrupt log file
                 data = []
+        entry["stage_totals"] = telemetry.stage_totals(
+            [e for e in data if e.get("step") == entry["step"]] + [entry])
         data.append(entry)
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
@@ -85,13 +87,6 @@ def _model_label(source: str) -> str:
     return _model_for(tier)
 
 
-def _usage_snapshot() -> tuple[int, int]:
-    entries = llm.load_usage()
-    p = sum(int((e.get("usage") or {}).get("prompt_tokens") or 0) for e in entries)
-    c = sum(int((e.get("usage") or {}).get("completion_tokens") or 0) for e in entries)
-    return p, c
-
-
 def run_step(
     spec: specs.StepSpec,
     context: dict,
@@ -100,6 +95,34 @@ def run_step(
     sandbox_func=None,
     use_template: bool = False,
     on_attempt=None,
+) -> StepResult:
+    """Run a stage with thread-local LLM usage attribution."""
+    with llm.usage_scope(spec.name, context.get("run_id")) as usage_entries:
+        return _run_step(spec, context, max_retries, sandbox_func=sandbox_func,
+                         use_template=use_template, on_attempt=on_attempt,
+                         usage_entries=usage_entries)
+
+
+def record_stage(step: str, source: str, duration_s: float, usage_entries: list[dict], *, ok: bool = True) -> dict:
+    """Record non-sandbox stages (planning/reporting) in the same log schema."""
+    usage = telemetry.summarize_usage(usage_entries)
+    entry = {"step": step, "attempt": 0, "source": source, "ok": ok,
+             "model": ", ".join(usage["models"]) or "template",
+             "duration_s": round(duration_s, 3), "tokens_in": usage["prompt_tokens"],
+             "tokens_out": usage["completion_tokens"], **usage}
+    _append_runlog(entry)
+    return entry
+
+
+def _run_step(
+    spec: specs.StepSpec,
+    context: dict,
+    max_retries: int = MAX_RETRIES,
+    *,
+    sandbox_func=None,
+    use_template: bool = False,
+    on_attempt=None,
+    usage_entries: list[dict],
 ) -> StepResult:
     """Run one pipeline step end to end.
 
@@ -120,7 +143,7 @@ def run_step(
     output_paths = tuple(f"/outputs/{f}" for f in spec.expected_outputs)
 
     started = time.monotonic()
-    p0, c0 = _usage_snapshot()
+    usage_start = 0
     step_log: list[dict] = []
     coder_preview = None
 
@@ -135,6 +158,7 @@ def run_step(
             "duration_s": round(duration_s, 3),
             "tokens_in": tokens_in,
             "tokens_out": tokens_out,
+            **telemetry.summarize_usage(usage_entries[usage_start:]),
         }
         if source == "repaired":
             entry["script_diff"] = script_diff.repair_diff(coder_preview, script, attempt)
@@ -147,8 +171,8 @@ def run_step(
                 log.warning("on_attempt callback raised", exc_info=True)
 
     def tokens_since() -> tuple[int, int]:
-        p, c = _usage_snapshot()
-        return max(0, p - p0), max(0, c - c0)
+        usage = telemetry.summarize_usage(usage_entries[usage_start:])
+        return usage["prompt_tokens"], usage["completion_tokens"]
 
     if use_template:
         try:
@@ -184,9 +208,11 @@ def run_step(
     script = ""
     last_stderr, last_stdout = "", ""
     source = "generated"
+    error_snippet, stderr, stdout = "", "", ""
 
     for attempt in range(max_retries + 1):
         t_attempt = time.monotonic()
+        usage_start = len(usage_entries)
         if attempt == 0:
             try:
                 script = coder.generate(spec, context, tier="nano")
@@ -197,6 +223,14 @@ def run_step(
                 source = "generated"
 
             coder_preview = script_diff.preview(script)
+        else:
+            source = "repaired"
+            try:
+                script = repair.fix(script, _FailBox(stderr or error_snippet, stdout),
+                                    spec, context, attempt)
+            except Exception as exc:
+                last_stderr = f"repair failed: {exc}"
+                script = ""
 
         error_snippet, stderr, stdout = "", "", ""
         ok, files_out = False, {}
@@ -252,16 +286,9 @@ def run_step(
         write_entry(attempt, source, False, error_snippet, time.monotonic() - t_attempt,
                     _model_label(source), ti, to)
 
-        if attempt < max_retries:
-            source = "repaired"
-            try:
-                script = repair.fix(script, _FailBox(stderr or error_snippet, stdout),
-                                    spec, context, attempt + 1)
-            except Exception as exc:
-                last_stderr = f"repair failed: {exc}"
-                script = ""
-
     # Guaranteed fallback: the known-good template must always finish.
+    template_started = time.monotonic()
+    usage_start = len(usage_entries)
     try:
         template = specs.load_template(spec.name)
     except FileNotFoundError as exc:
@@ -272,13 +299,13 @@ def run_step(
                      output_paths=output_paths)
     except sandbox.SandboxError as exc:
         write_entry(max_retries + 1, "template", False, str(exc),
-                    time.monotonic() - started, "template", 0, 0)
+                    time.monotonic() - template_started, "template", 0, 0)
         return StepResult(spec.name, False, "template", stderr=str(exc), attempts=max_retries + 2,
                           duration_s=time.monotonic() - started, log=step_log)
     files_out = _normalize_files(result.files)
     valid, errors = validate.validate_outputs(files_out, spec.expected_outputs)
     write_entry(max_retries + 1, "template", valid, "" if valid else "; ".join(errors[:5]),
-                time.monotonic() - started, "template", 0, 0)
+                time.monotonic() - template_started, "template", 0, 0)
     return StepResult(spec.name, valid, "template", files=files_out,
                       stdout=result.stdout, stderr=result.stderr, exit_code=result.exit_code,
                       attempts=max_retries + 2, duration_s=time.monotonic() - started,

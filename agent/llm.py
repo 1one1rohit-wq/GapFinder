@@ -12,11 +12,13 @@ import logging
 import os
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 
 import requests
 
-from . import config
+from . import config, telemetry
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +40,25 @@ def _retry_token_cap() -> int:
         return DEFAULT_RETRY_TOKEN_CAP
 
 _usage_lock = threading.Lock()
+_scope = ContextVar("llm_usage_scope", default=None)
+
+
+@contextmanager
+def usage_scope(stage: str, run_id: str | None = None):
+    """Thread/task-local attribution for parallel stages, with scoped call data."""
+    parent = _scope.get()
+    rid = run_id or (parent[1] if parent else config.run_id())
+    entries: list[dict] = []
+    token = _scope.set((stage, rid, entries))
+    try:
+        yield entries
+    finally:
+        _scope.reset(token)
+
+
+def current_run_id() -> str:
+    scope = _scope.get()
+    return scope[1] if scope else config.run_id()
 
 
 class LLMError(RuntimeError):
@@ -115,7 +136,7 @@ def model_id_for(tier: str, purpose: str | None = None) -> str:
 
 def load_usage(run_id: str | None = None) -> list[dict]:
     """Read the usage log for the given run (defaults to current run_id)."""
-    rid = run_id or config.run_id()
+    rid = run_id or current_run_id()
     path = config.ensure_output_dir(rid) / "usage.json"
     if not path.exists():
         return []
@@ -127,22 +148,32 @@ def load_usage(run_id: str | None = None) -> list[dict]:
 
 
 def _usage_file() -> str:
-    return str(config.ensure_output_dir(config.run_id()) / "usage.json")
+    return str(config.ensure_output_dir(current_run_id()) / "usage.json")
 
 
-def _log_usage(run_id: str, tier: str, model: str, usage: dict) -> None:
+def _log_usage(run_id: str, tier: str, model: str, usage: dict, *,
+               purpose: str | None = None, duration_s: float = 0.0) -> None:
+    scope = _scope.get()
+    cost, rates = telemetry.estimate_cost(model, usage)
     entry = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "run_id": run_id,
         "tier": tier,
         "model": model,
+        "stage": scope[0] if scope else None,
+        "purpose": purpose,
+        "duration_s": round(duration_s, 3),
+        "estimated_cost_usd": cost,
+        "pricing_usd_per_million": rates,
         "usage": {
             "prompt_tokens": usage.get("prompt_tokens"),
             "completion_tokens": usage.get("completion_tokens"),
             "total_tokens": usage.get("total_tokens"),
         },
     }
-    path = _usage_file()
+    if scope:
+        scope[2].append(entry)
+    path = str(config.ensure_output_dir(run_id) / "usage.json")
     with _usage_lock:
         try:
             data: list = []
@@ -193,6 +224,7 @@ def chat(
     current_max = max_tokens
     for attempt in range(MAX_RETRIES + 1):
         payload["max_tokens"] = current_max
+        call_started = time.monotonic()
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
         except requests.RequestException as exc:
@@ -211,6 +243,10 @@ def chat(
             body = resp.json()
         except ValueError as exc:
             raise LLMError("non-JSON response from chat API") from exc
+        # Successful API responses can consume tokens even when reasoning
+        # exhausts the response budget and the visible content is empty.
+        _log_usage(current_run_id(), tier, model, body.get("usage") or {},
+                   purpose=purpose, duration_s=time.monotonic() - call_started)
         try:
             content = body["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
@@ -228,6 +264,5 @@ def chat(
                 "empty completion: the model used its token budget on reasoning; "
                 "call again with a larger max_tokens"
             )
-        _log_usage(config.run_id(), tier, model, body.get("usage") or {})
         return content
     raise LLMError(f"chat failed after {MAX_RETRIES + 1} attempts: {last_exc}")
