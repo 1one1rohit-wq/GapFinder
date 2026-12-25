@@ -302,3 +302,173 @@ class TestPipeline:
                                             "sensitive_col": "group"}, run_id="errB")
         assert not res.ok
         assert "two groups" in res.error.lower()
+
+
+class TestRunAuditCLI:
+    def _mock_run(self, tmp_path, monkeypatch, flags_payload, *, ok=True,
+                  report_md="# GapFinder Report\n\nAll done.\n", error=None,
+                  write_flags=True):
+        from scripts import run_audit as cli
+
+        run_dir = tmp_path / "cli_run"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "report.md").write_text(report_md, encoding="utf-8")
+        if write_flags and flags_payload is not None:
+            (run_dir / "flags.json").write_text(
+                json.dumps(flags_payload), encoding="utf-8"
+            )
+
+        res = pipeline.RunResult(
+            run_id="cli_run",
+            ok=ok,
+            error=error,
+            run_dir=run_dir,
+            duration_s=1.2345,
+            report_md=report_md,
+            report_source="template",
+            token_usage={"calls": 0, "prompt_tokens": 0,
+                           "completion_tokens": 0, "total_tokens": 0},
+        )
+        monkeypatch.setattr(cli.pipeline, "run_audit", lambda *a, **k: res)
+        return cli, run_dir
+
+    def test_summary_format_default_exit_zero(self, tmp_path, monkeypatch, capsys):
+        flags = {"flags": [{"metric": "demographic_parity", "gap": 0.06,
+                            "severity": "MEDIUM"}], "warnings": [],
+                 "primary_gap": {"metric": "demographic_parity", "gap": 0.06,
+                                 "severity": "MEDIUM"}}
+        cli, run_dir = self._mock_run(tmp_path, monkeypatch, flags)
+        code = cli.main(["dummy.csv", "--target", "y", "--sensitive", "g"])
+        out = capsys.readouterr().out
+        assert code == 0
+        assert "run_id:   cli_run" in out
+        assert f"report:   {run_dir / 'report.md'}" in out
+        assert "source:   template" in out
+        assert "duration: 1.2s" in out
+        assert "tokens:" in out
+
+    def test_json_format_prints_valid_payload(self, tmp_path, monkeypatch, capsys):
+        flags = {
+            "flags": [{"metric": "equal_opportunity", "gap": 0.12,
+                       "severity": "HIGH", "worse_group": "B", "better_group": "A"}],
+            "warnings": ["unreliable_group: group 'B' has n=20 (<30)"],
+            "primary_gap": {"metric": "equal_opportunity", "gap": 0.12,
+                            "severity": "HIGH", "worse_group": "B", "better_group": "A"},
+        }
+        cli, run_dir = self._mock_run(tmp_path, monkeypatch, flags)
+        code = cli.main(["dummy.csv", "--target", "y", "--sensitive", "g",
+                         "--format", "json"])
+        captured = capsys.readouterr()
+        assert code == 0
+        data = json.loads(captured.out)
+        assert data["run_id"] == "cli_run"
+        assert data["ok"] is True
+        assert data["report_path"] == str(run_dir / "report.md")
+        assert data["report_source"] == "template"
+        assert data["duration_s"] == 1.234
+        assert data["has_high_gap"] is True
+        assert data["flags"] == flags["flags"]
+        assert data["warnings"] == flags["warnings"]
+        assert data["primary_gap"] == flags["primary_gap"]
+
+    def test_markdown_format_prints_full_report(self, tmp_path, monkeypatch, capsys):
+        md = "# GapFinder Audit\n\n## Headline\nGap is 0.120.\n"
+        cli, _ = self._mock_run(tmp_path, monkeypatch, {"flags": [], "warnings": []},
+                                report_md=md)
+        code = cli.main(["dummy.csv", "--target", "y", "--sensitive", "g",
+                         "--format", "markdown"])
+        out = capsys.readouterr().out
+        assert code == 0
+        assert out == md
+
+    def test_markdown_format_falls_back_to_report_file(self, tmp_path, monkeypatch, capsys):
+        from scripts import run_audit as cli
+
+        md = "# Disk Report\n\nLoaded from file."
+        run_dir = tmp_path / "disk_run"
+        run_dir.mkdir()
+        (run_dir / "report.md").write_text(md, encoding="utf-8")
+        res = pipeline.RunResult(run_id="disk_run", ok=True, run_dir=run_dir,
+                                 report_md="", report_source="template")
+        monkeypatch.setattr(cli.pipeline, "run_audit", lambda *a, **k: res)
+        code = cli.main(["dummy.csv", "--target", "y", "--sensitive", "g",
+                         "--format", "markdown"])
+        out = capsys.readouterr().out
+        assert code == 0
+        assert out == md + "\n"
+
+    def test_fail_on_high_gap_exits_two_and_preserves_json_output(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        flags = {
+            "flags": [{"metric": "fpr_difference", "gap": 0.18, "severity": "HIGH"}],
+            "warnings": [],
+            "primary_gap": {"metric": "fpr_difference", "gap": 0.18, "severity": "HIGH"},
+        }
+        cli, _ = self._mock_run(tmp_path, monkeypatch, flags)
+        code = cli.main(["dummy.csv", "--target", "y", "--sensitive", "g",
+                         "--format", "json", "--fail-on-high-gap"])
+        out = capsys.readouterr().out
+        assert code == 2
+        payload = json.loads(out)
+        assert payload["has_high_gap"] is True
+        assert payload["flags"][0]["severity"] == "HIGH"
+
+    @pytest.mark.parametrize(
+        "flags_payload",
+        [
+            {"flags": [{"metric": "demographic_parity", "gap": 0.06, "severity": "MEDIUM"}],
+             "warnings": [], "primary_gap": None},
+            {"flags": [], "warnings": [], "primary_gap": None},
+            None,
+        ],
+    )
+    def test_fail_on_high_gap_exits_zero_without_high_gap(
+        self, tmp_path, monkeypatch, capsys, flags_payload
+    ):
+        cli, _ = self._mock_run(tmp_path, monkeypatch, flags_payload,
+                                write_flags=flags_payload is not None)
+        code = cli.main(["dummy.csv", "--target", "y", "--sensitive", "g",
+                         "--format", "json", "--fail-on-high-gap"])
+        out = capsys.readouterr().out
+        assert code == 0
+        assert json.loads(out)["has_high_gap"] is False
+
+    def test_audit_failure_exits_one_with_fail_on_high_gap(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        cli, _ = self._mock_run(tmp_path, monkeypatch, {"flags": []},
+                                ok=False, error="bad input")
+        code = cli.main(["dummy.csv", "--target", "y", "--sensitive", "g",
+                         "--fail-on-high-gap"])
+        captured = capsys.readouterr()
+        assert code == 1
+        assert "audit failed: bad input" in captured.err
+
+    def test_cli_end_to_end_offline_mode_a(self, tmp_path, monkeypatch, capsys):
+        from scripts import run_audit as cli
+        from tests.make_synthetic import make_synthetic
+
+        monkeypatch.setattr(config, "OUTPUTS_ROOT", tmp_path / "outputs")
+        monkeypatch.delenv("NEBIUS_API_KEY", raising=False)
+        monkeypatch.setenv("SANDBOX_MODE", "local")
+        csv_path = tmp_path / "synthetic.csv"
+        make_synthetic(n_rows=600, seed=42).to_csv(csv_path, index=False)
+
+        code = cli.main([
+            str(csv_path), "--target", "target", "--sensitive", "group",
+            "--run-id", "cli_e2e", "--format", "json", "--fail-on-high-gap",
+        ])
+        out = capsys.readouterr().out
+        payload = json.loads(out)
+        flags_on_disk = json.loads(
+            (tmp_path / "outputs" / "cli_e2e" / "flags.json").read_text(encoding="utf-8")
+        )
+        expected_high = any(
+            f.get("severity") == "HIGH" for f in flags_on_disk.get("flags", [])
+        )
+        assert payload["run_id"] == "cli_e2e"
+        assert payload["ok"] is True
+        assert payload["has_high_gap"] is expected_high
+        assert payload["flags"] == flags_on_disk.get("flags", [])
+        assert code == (2 if expected_high else 0)
