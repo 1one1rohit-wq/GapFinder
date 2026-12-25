@@ -8,6 +8,11 @@ result loading, and the zip packager.
 from __future__ import annotations
 
 import json
+import asyncio
+import io
+import shutil
+import subprocess
+import threading
 from pathlib import Path
 import zipfile
 
@@ -227,3 +232,94 @@ class TestWebUICharts:
         assert 'id="chart-subgroups"' in html
         assert 'id="chart-mitigation"' in html
         assert "function renderCharts(" in html
+
+
+class TestNonDisruptiveDownloads:
+    def test_packaging_preserves_artifacts_and_run_log(self, tmp_path):
+        (tmp_path / "report.md").write_text("# Partial audit report", encoding="utf-8")
+        (tmp_path / "run_log.json").write_text('[{"step":"profile","ok":true}]', encoding="utf-8")
+        (tmp_path / "profile.json").write_text('{"n_rows":123}', encoding="utf-8")
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.iterdir()}
+        for _ in range(2):
+            with zipfile.ZipFile(io.BytesIO(app.package_downloads(tmp_path))) as archive:
+                assert archive.testzip() is None
+                assert archive.read("run_log.json") == before["run_log.json"][0]
+                assert "report.html" in archive.namelist()
+        after = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.iterdir()}
+        assert after == before
+
+    def test_zip_endpoint_returns_valid_attachment_without_changing_state(self, tmp_path, monkeypatch):
+        from fastapi.testclient import TestClient
+        from agent import config
+        from ui_server import server
+
+        monkeypatch.setattr(config, "OUTPUTS_ROOT", tmp_path)
+        run_id = "download_results"
+        run_dir = config.ensure_output_dir(run_id)
+        (run_dir / "report.md").write_text("# Audit report", encoding="utf-8")
+        state = {"status": "done", "duration_s": 12.3}
+        monkeypatch.setitem(server.RUN_STATE, run_id, dict(state))
+        response = TestClient(server.app).get(f"/api/audit/{run_id}/download")
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "application/zip"
+        assert response.headers["content-disposition"] == f'attachment; filename="{run_id}.zip"'
+        assert response.headers["cache-control"] == "no-store"
+        assert int(response.headers["content-length"]) == len(response.content)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            assert archive.testzip() is None
+            assert archive.read("report.md") == b"# Audit report"
+        assert server._state(run_id) == state
+
+    def test_sse_continues_while_zip_is_packaged(self, tmp_path, monkeypatch):
+        from agent import config
+        from ui_server import server
+
+        monkeypatch.setattr(config, "OUTPUTS_ROOT", tmp_path)
+        run_id = "download_concurrency"
+        run_dir = config.ensure_output_dir(run_id)
+        (run_dir / "run_log.json").write_text("[]", encoding="utf-8")
+        state = {"status": "running", "started": 123, "template_mode": False}
+        monkeypatch.setitem(server.RUN_STATE, run_id, dict(state))
+        started, release = threading.Event(), threading.Event()
+        original_packager = server.ui_runs.package_downloads
+
+        def slow_packager(path):
+            started.set()
+            release.wait(timeout=5)
+            return original_packager(path)
+
+        monkeypatch.setattr(server.ui_runs, "package_downloads", slow_packager)
+
+        async def exercise():
+            events = await server.events(run_id)
+            snapshot = await anext(events.body_iterator)
+            assert '"type": "snapshot"' in snapshot
+            task = asyncio.create_task(server.download(run_id))
+            try:
+                assert await asyncio.to_thread(started.wait, 2)
+                assert not task.done(), "ZIP packaging blocked the event loop"
+                event = {"type": "step_start", "step": "baseline", "run_id": run_id}
+                server.bus.publish(run_id, event)
+                pushed = await asyncio.wait_for(anext(events.body_iterator), timeout=2)
+                assert json.loads(pushed.removeprefix("data: ")) == event
+                assert server._state(run_id) == state
+                assert run_id in server.bus._subs
+            finally:
+                release.set()
+                response = await task
+                await events.body_iterator.aclose()
+            chunks = [chunk async for chunk in response.body_iterator]
+            assert all(len(chunk) <= 64 * 1024 for chunk in chunks)
+            with zipfile.ZipFile(io.BytesIO(b"".join(chunks))) as archive:
+                assert archive.read("run_log.json") == b"[]"
+            assert run_id not in server.bus._subs
+
+        asyncio.run(exercise())
+
+    def test_frontend_download_does_not_reset_state(self):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("Node.js is needed to execute the browser download regression test")
+        script = Path(__file__).with_name("check_download_state.cjs")
+        result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, result.stdout + result.stderr

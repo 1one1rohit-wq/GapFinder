@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Keep the current view and SSE connection intact when downloading audit ZIPs. Fetch downloads as Blobs, package ZIPs off the event loop, and stream bounded chunks without modifying run artifacts or state.
+
 ### Changed
 - Persist per-stage prompt/completion tokens, model cost estimates and latency in `run_log.json`, including repair and reporter calls. Render a traceable Reproducibility & Cost report table with configurable per-model USD rates and strict cell validation.
 

@@ -145,6 +145,13 @@ python scripts/run_ui.py --port 8000
 ```
 Open `http://127.0.0.1:8000/` in your browser to upload CSVs, watch live stage/repair progress over SSE, inspect charts, and download the audit ZIP bundle.
 
+ZIP downloads are available from running, results, and report views. Downloads
+preserve the current page and live event stream; packaging runs in a worker
+thread and leaves artifacts unchanged. A ZIP requested during an active audit
+contains the files available when packaged, so download again after completion
+for the final bundle. Errors appear inline and can be retried. The browser
+buffers the archive as a Blob before offering it for download.
+
 In agentic mode, each repair attempt includes a collapsible, syntax-highlighted
 unified diff against the original Coder script (attempt 0). Diffs remain available
 in results and after SSE reconnects. The optional `script_diff` field in

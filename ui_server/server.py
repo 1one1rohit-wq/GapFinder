@@ -263,9 +263,18 @@ async def export_pdf_endpoint(run_id: str):
 
 @app.get("/api/audit/{run_id}/download")
 async def download(run_id: str):
-    zip_bytes = ui_runs.package_downloads(_run_dir(run_id))
-    return Response(zip_bytes, media_type="application/zip",
-                    headers={"Content-Disposition": f'attachment; filename="{run_id}.zip"'})
+    # Compression and artifact reads can be expensive. Keep the event loop free
+    # to deliver SSE events while the archive is built in a worker thread.
+    zip_bytes = await asyncio.to_thread(ui_runs.package_downloads, _run_dir(run_id))
+
+    async def chunks():
+        for offset in range(0, len(zip_bytes), 64 * 1024):
+            yield zip_bytes[offset:offset + 64 * 1024]
+
+    return StreamingResponse(chunks(), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="{run_id}.zip"',
+                                      "Content-Length": str(len(zip_bytes)),
+                                      "Cache-Control": "no-store"})
 
 
 @app.get("/api/audit/{run_id}/predictions.csv")
