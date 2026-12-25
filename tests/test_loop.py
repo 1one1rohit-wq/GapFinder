@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from agent import config, llm, loop, specs
+from agent import code_utils, config, llm, loop, repair, specs
 from agent.loop import StepResult
 
 PROFILE_EXPECTED = specs.profile_spec("/data/toy.csv").expected_outputs
@@ -194,6 +194,147 @@ PROFILE_FIXED = (
     "with open('/outputs/profile.json','w') as f:\n"
     "    json.dump({'n_rows': 1, 'n_columns': 2, 'columns': {}, 'missing_rate': {}, 'target_counts': {}, 'group_counts': {}, 'valid': True, 'warnings': []}, f)\n"
 )
+
+
+class TestStructuredRepair:
+    @staticmethod
+    def patch(*edits):
+        return json.dumps({"edits": [{"search": old, "replace": new} for old, new in edits]})
+
+    def test_patch_preserves_unrelated_code_and_runs_on_first_repair(self, isolated, monkeypatch):
+        original = SAFE_SCRIPT + "# preserve this comment\n"
+        patched = original.replace("df.shape", "df.size")
+        calls = _stub_chat(monkeypatch, [original], [self.patch(("df.shape", "df.size"))])
+        seen = []
+
+        def fake_sbx(script, **kwargs):
+            seen.append(script)
+            if "df.size" in script:
+                return FakeSandboxResult(files={"/outputs/profile.json": _profile_json()})
+            return FakeSandboxResult(exit_code=1, stderr="use size")
+
+        result = run_with(isolated, "profile", fake_sbx)
+        assert result.ok and result.source == "repaired" and result.attempts == 2
+        # Coder strips outer whitespace; patch application preserves everything else.
+        assert seen == [original.strip(), patched.strip()]
+        assert calls == {"coder": 1, "repair": 1}
+
+    def test_multiple_edits_apply_in_order_with_deletion(self, monkeypatch):
+        source = "# keep\nx = 1\nprint(x)\n"
+        patch = self.patch(("x = 1", "x = 2"), ("x = 2", "x = 3"), ("print(x)\n", ""))
+        monkeypatch.setattr(llm, "chat", lambda *a, **kw: f"```json\n{patch}\n```")
+        assert repair.fix(source, loop._FailBox("bad"), specs.profile_spec("x"), {}, 1) == "# keep\nx = 3\n"
+
+    @pytest.mark.parametrize("response", [
+        '{"edits":',
+        '{"edits": []}',
+        '{"edits": "not a list"}',
+        '{"edits": [{"search": "", "replace": "x"}]}',
+        '{"edits": [{"search": "missing", "replace": "x"}]}',
+        '{"edits": [{"search": "1", "replace": "2"}]}',  # ambiguous
+        '{"edits": [{"search": "x = 1", "replace": "x = 1"}]}',  # no-op
+        '{"edits": [{"search": "x = 1", "replace": null}]}',
+        '{"edits": [{"search": "x = 1"}]}',
+        '{"unexpected": []}',
+        '[{"search": "x = 1", "replace": "x = 2"}]',
+        '{"edits": [{"search": "x = 1", "replace": "def ("}]}',
+        "",  # empty response
+        "--- a/script.py\n+++ b/script.py\n@@ -1 +1 @@\n-x = 1\n+x = 2",
+    ])
+    def test_invalid_patch_requests_full_script_once(self, monkeypatch, response):
+        source = "x = 1\ny = 1\n"
+        seen = []
+
+        def chat(tier, system, user, **kwargs):
+            seen.append((system, user, kwargs))
+            return response if len(seen) == 1 else "```python\nx = 2\ny = 1\n```"
+
+        monkeypatch.setattr(llm, "chat", chat)
+        assert repair.fix(source, loop._FailBox("bad"), specs.profile_spec("x"), {}, 1) == "x = 2\ny = 1"
+        assert len(seen) == 2
+        assert source in seen[1][1]
+        assert "ORIGINAL" in seen[1][1]
+        assert all(call[2]["purpose"] == "repair" for call in seen)
+
+    def test_partial_patch_is_discarded_before_fallback(self, monkeypatch):
+        source = "x = 1\n"
+        seen = []
+
+        def chat(tier, system, user, **kwargs):
+            seen.append(user)
+            return self.patch(("x = 1", "x = 2"), ("missing", "pass")) if len(seen) == 1 else "x = 3"
+
+        monkeypatch.setattr(llm, "chat", chat)
+        assert repair.fix(source, loop._FailBox("bad"), specs.profile_spec("x"), {}, 1) == "x = 3"
+        assert source in seen[1] and "x = 2" not in seen[1]
+
+    def test_overlapping_search_matches_are_ambiguous(self):
+        with pytest.raises(repair.RepairError, match="exactly once"):
+            repair._apply_edits("aaa = 1", {"edits": [{"search": "aa", "replace": "b"}]})
+
+    def test_edit_count_is_bounded(self):
+        with pytest.raises(repair.RepairError, match="1 to 32"):
+            repair._apply_edits("x = 1", {"edits": [{"search": "x", "replace": "y"}] * 33})
+
+    @pytest.mark.parametrize("response", ["", "def (", '{"edits": []}'])
+    def test_failed_full_script_fallback_is_bounded(self, monkeypatch, response):
+        calls = []
+
+        def chat(*args, **kwargs):
+            calls.append(args)
+            return response
+
+        monkeypatch.setattr(llm, "chat", chat)
+        with pytest.raises(repair.RepairError):
+            repair.fix("x = 1", loop._FailBox("bad"), specs.profile_spec("x"), {}, 1)
+        assert len(calls) == 2
+
+    @pytest.mark.parametrize("replacement", ["import requests", "eval('1')", "open('/data/x', 'w')"])
+    def test_patched_script_is_safety_checked_before_sandbox(self, isolated, monkeypatch, replacement):
+        _stub_chat(monkeypatch, ["broken()"], [self.patch(("broken()", replacement))])
+        safety_checks, sandbox_calls = [], []
+        original_check = code_utils.is_safe
+
+        def check(script):
+            safety_checks.append(script)
+            return original_check(script)
+
+        def fake_sbx(script, **kwargs):
+            sandbox_calls.append(script)
+            if script == "broken()":
+                return FakeSandboxResult(exit_code=1, stderr="bad")
+            return FakeSandboxResult(files={"/outputs/profile.json": _profile_json()})
+
+        monkeypatch.setattr(code_utils, "is_safe", check)
+        result = loop.run_step(specs.profile_spec("/data/toy.csv"), {}, max_retries=1, sandbox_func=fake_sbx)
+        assert result.ok and result.source == "template"
+        assert replacement in safety_checks
+        assert replacement not in sandbox_calls
+        assert "banned construct" in result.log[1]["error_snippet"]
+
+    def test_fallback_failure_returns_to_template_loop(self, isolated, monkeypatch):
+        calls = _stub_chat(monkeypatch, ["broken()"], ['{"edits": []}'])
+
+        def fake_sbx(script, **kwargs):
+            if script == "broken()":
+                return FakeSandboxResult(exit_code=1, stderr="bad")
+            return FakeSandboxResult(files={"/outputs/profile.json": _profile_json()})
+
+        result = loop.run_step(specs.profile_spec("/data/toy.csv"), {}, max_retries=1, sandbox_func=fake_sbx)
+        assert result.ok and result.source == "template"
+        assert calls["repair"] == 2
+        assert "repair failed" in result.log[1]["error_snippet"]
+
+    def test_legacy_full_script_needs_no_second_request(self, monkeypatch):
+        calls = []
+
+        def chat(*args, **kwargs):
+            calls.append(args)
+            return "```python\nprint('fixed')\n```"
+
+        monkeypatch.setattr(llm, "chat", chat)
+        assert repair.fix("broken()", loop._FailBox("bad"), specs.profile_spec("x"), {}, 1) == "print('fixed')"
+        assert len(calls) == 1
 
 
 class TestTimeouts:
