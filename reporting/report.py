@@ -14,6 +14,8 @@ every number it emits is literally read from the JSON facts.
 
 from __future__ import annotations
 
+import base64
+import html
 import json
 import re
 from datetime import datetime, timezone
@@ -21,6 +23,12 @@ from pathlib import Path
 
 from . import number_validator
 from agent import llm
+
+CHART_FILES = (
+    ("group_metrics.png", "Subgroup Metrics"),
+    ("mitigation.png", "Mitigation Before vs After"),
+    ("shap_bar.png", "Feature Drivers (SHAP)"),
+)
 
 FACT_FILES = (
     "config", "profile", "model_metrics", "group_metrics", "shap_summary",
@@ -351,3 +359,183 @@ def _has_key() -> bool:
     import os
 
     return bool(os.getenv("NEBIUS_API_KEY"))
+
+
+def _inline_markdown(text: str) -> str:
+    """Escape HTML first, then render safe inline bold and code spans."""
+    escaped = html.escape(text, quote=True)
+    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
+    return escaped
+
+
+def _markdown_to_html(markdown_text: str) -> str:
+    """Minimal dependency-free Markdown to HTML converter for audit reports."""
+    lines = markdown_text.splitlines()
+    out: list[str] = []
+    i = 0
+
+    while i < len(lines):
+        raw = lines[i]
+        stripped = raw.strip()
+        if not stripped:
+            i += 1
+            continue
+
+        # Headings
+        heading = re.match(r"^(#{1,6})\s+(.*)$", stripped)
+        if heading:
+            level = len(heading.group(1))
+            out.append(f"<h{level}>{_inline_markdown(heading.group(2))}</h{level}>")
+            i += 1
+            continue
+
+        # Pipe tables
+        if (
+            stripped.startswith("|")
+            and i + 1 < len(lines)
+            and re.match(r"^\s*\|[\s:\-|]+\|\s*$", lines[i + 1])
+        ):
+            headers = [c.strip() for c in stripped.strip("|").split("|")]
+            out.append("<table><thead><tr>")
+            out.extend(f"<th>{_inline_markdown(h)}</th>" for h in headers)
+            out.append("</tr></thead><tbody>")
+            i += 2
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+                out.append("<tr>")
+                out.extend(f"<td>{_inline_markdown(c)}</td>" for c in cells)
+                out.append("</tr>")
+                i += 1
+            out.append("</tbody></table>")
+            continue
+
+        # Unordered lists
+        if re.match(r"^[-*]\s+", stripped):
+            out.append("<ul>")
+            while i < len(lines) and re.match(r"^\s*[-*]\s+", lines[i]):
+                item = re.sub(r"^\s*[-*]\s+", "", lines[i]).strip()
+                out.append(f"<li>{_inline_markdown(item)}</li>")
+                i += 1
+            out.append("</ul>")
+            continue
+
+        # Paragraph
+        para: list[str] = []
+        while i < len(lines) and lines[i].strip():
+            peek = lines[i].strip()
+            if (
+                re.match(r"^(#{1,6})\s+", peek)
+                or re.match(r"^[-*]\s+", peek)
+                or (
+                    peek.startswith("|")
+                    and i + 1 < len(lines)
+                    and re.match(r"^\s*\|[\s:\-|]+\|\s*$", lines[i + 1])
+                )
+            ):
+                break
+            para.append(peek)
+            i += 1
+        out.append(f"<p>{_inline_markdown(' '.join(para))}</p>")
+
+    return "\n".join(out)
+
+
+def _chart_data_uri(path: Path) -> str:
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
+
+
+def export_html(
+    run_dir: str | Path,
+    markdown_text: str | None = None,
+    *,
+    output_path: str | Path | None = None,
+    title: str = "GapFinder Fairness Audit Report",
+) -> str:
+    """Render a standalone, self-contained HTML report with base64-inlined charts.
+
+    Inlines any present chart PNGs (group_metrics.png, mitigation.png, shap_bar.png)
+    from ``run_dir`` as data URIs so the output requires no external assets.
+    """
+    rd = Path(run_dir)
+    if markdown_text is None:
+        report_path = rd / "report.md"
+        markdown_text = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
+
+    body_html = _markdown_to_html(markdown_text)
+
+    figures: list[str] = []
+    for filename, caption in CHART_FILES:
+        chart_path = rd / filename
+        if chart_path.is_file():
+            uri = _chart_data_uri(chart_path)
+            safe_caption = html.escape(caption, quote=True)
+            figures.append(
+                f'<figure><figcaption>{safe_caption}</figcaption>'
+                f'<img src="{uri}" alt="{safe_caption}"></figure>'
+            )
+    charts_html = (
+        '<section class="charts"><h2>Charts</h2>' + "\n".join(figures) + "</section>"
+        if figures
+        else ""
+    )
+
+    safe_title = html.escape(title, quote=True)
+    document = (
+        "<!doctype html>"
+        '<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>{safe_title}</title>"
+        "<style>"
+        "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;"
+        "line-height:1.55;color:#1f2937;background:#fff;max-width:920px;"
+        "margin:0 auto;padding:2rem 1.25rem;}"
+        "h1,h2,h3{color:#111827;margin-top:1.5rem;margin-bottom:0.5rem;}"
+        "h1{border-bottom:2px solid #e5e7eb;padding-bottom:0.4rem;margin-top:0;}"
+        "table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:0.95rem;}"
+        "th,td{border:1px solid #d1d5db;padding:0.45rem 0.65rem;text-align:left;}"
+        "th{background:#f3f4f6;font-weight:600;}"
+        "code{background:#f3f4f6;padding:0.1rem 0.3rem;border-radius:4px;font-size:0.9em;}"
+        "ul{padding-left:1.35rem;}"
+        ".charts figure{margin:1.25rem 0;padding:0.75rem;border:1px solid #e5e7eb;"
+        "border-radius:6px;page-break-inside:avoid;}"
+        ".charts figcaption{font-weight:600;margin-bottom:0.5rem;color:#374151;}"
+        ".charts img{max-width:100%;height:auto;display:block;}"
+        "@media print{body{padding:0;max-width:none;}}"
+        "</style></head><body>"
+        f"<main>{body_html}{charts_html}</main>"
+        "</body></html>\n"
+    )
+
+    if output_path is not None:
+        dest = Path(output_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(document, encoding="utf-8")
+    return document
+
+
+def export_pdf(
+    run_dir: str | Path,
+    output_path: str | Path | None = None,
+    markdown_text: str | None = None,
+) -> Path:
+    """Export the standalone HTML report to PDF using optional ``weasyprint``.
+
+    Raises RuntimeError with installation instructions when ``weasyprint`` is not
+    installed in the current environment.
+    """
+    try:
+        import weasyprint  # noqa: PLC0415
+    except ImportError as exc:
+        raise RuntimeError(
+            "PDF export requires optional dependency 'weasyprint'. "
+            "Install it with: pip install weasyprint"
+        ) from exc
+
+    rd = Path(run_dir)
+    target = Path(output_path) if output_path is not None else rd / "report.pdf"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    html_content = export_html(rd, markdown_text=markdown_text)
+    weasyprint.HTML(string=html_content).write_pdf(str(target))
+    return target

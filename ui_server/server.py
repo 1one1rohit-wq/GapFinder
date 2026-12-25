@@ -9,7 +9,9 @@ there is exactly one pipeline. This server:
                        events pushed by the pipeline (no polling, no reruns).
 * GET  /api/audit/{id}/results  final result artifacts (read from the run dir).
 * GET  /api/audit/{id}/report   the generated report markdown.
-* GET  /api/audit/{id}/download zip of all run artifacts.
+* GET  /api/audit/{id}/export/html  standalone HTML report with inlined chart PNGs.
+* GET  /api/audit/{id}/export/pdf   PDF report export (requires optional weasyprint).
+* GET  /api/audit/{id}/download zip of all run artifacts (including standalone HTML).
 * GET  /                    the single static HTML/JS frontend.
 
 Run status + per-run event fan-out are held in memory; the actual audit data
@@ -221,6 +223,42 @@ async def results(run_id: str):
 async def report(run_id: str):
     md = ui_runs.load_run_results(_run_dir(run_id)).get("report_md", "")
     return Response(md, media_type="text/markdown")
+
+
+@app.get("/api/audit/{run_id}/export/html")
+async def export_html_endpoint(run_id: str):
+    from reporting import report as report_mod  # noqa: PLC0415
+
+    run_dir = _run_dir(run_id)
+    if not (run_dir / "report.md").is_file():
+        return Response(json.dumps({"error": "no report.md"}), status_code=404,
+                        media_type="application/json")
+    html_doc = report_mod.export_html(run_dir)
+    return Response(
+        html_doc,
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{run_id}-report.html"'},
+    )
+
+
+@app.get("/api/audit/{run_id}/export/pdf")
+async def export_pdf_endpoint(run_id: str):
+    from reporting import report as report_mod  # noqa: PLC0415
+
+    run_dir = _run_dir(run_id)
+    if not (run_dir / "report.md").is_file():
+        return Response(json.dumps({"error": "no report.md"}), status_code=404,
+                        media_type="application/json")
+    try:
+        pdf_path = report_mod.export_pdf(run_dir)
+    except RuntimeError as exc:
+        return Response(json.dumps({"error": str(exc)}), status_code=501,
+                        media_type="application/json")
+    return Response(
+        pdf_path.read_bytes(),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{run_id}-report.pdf"'},
+    )
 
 
 @app.get("/api/audit/{run_id}/download")
