@@ -204,6 +204,8 @@ def run_step(
 
         if not script.strip():
             error_snippet = last_stderr or "empty script from model"
+        # Re-check the complete script on every attempt, including applied edits
+        # and full-script repair fallbacks, before calling even an injected sbx.
         elif not code_utils.is_safe(script):
             error_snippet = (
                 "script contains a banned construct (network/subprocess/eval); "

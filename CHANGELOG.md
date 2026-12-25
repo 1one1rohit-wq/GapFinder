@@ -5,6 +5,11 @@ All notable changes to **GapFinder** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Structured, exact search/replace repair responses with atomic application and one automatic full-script fallback. Repaired scripts pass the existing static safety check before sandbox execution.
+
 ## [0.1.0] - 2026-10-26
 
 ### Added
