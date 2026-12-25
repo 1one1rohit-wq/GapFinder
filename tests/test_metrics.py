@@ -199,3 +199,83 @@ class TestEndToEndSandbox:
                    encoding="utf-8").read()
         assert "target_col" in src
         assert "target_col" in src.split("exclude = ")[1].split("\n")[0]
+
+
+class TestMulticlassMetrics:
+    def test_multiclass_ovr_macro_metrics_and_gaps(self):
+        # 3 classes {0, 1, 2}, 2 groups {A, B}.
+        # Group A: 6 rows, perfect predictions (2 each of 0, 1, 2).
+        # Group B: 6 rows, class 2 always predicted as 0 -> recall(2)=0, recall(0)=1, recall(1)=1 -> macro=2/3.
+        preds = pd.DataFrame(
+            {
+                "y_true": [0, 0, 1, 1, 2, 2, 0, 0, 1, 1, 2, 2],
+                "y_pred": [0, 0, 1, 1, 2, 2, 0, 0, 1, 1, 0, 0],
+                "group": ["A"] * 6 + ["B"] * 6,
+                "row_id": [str(i) for i in range(12)],
+            }
+        )
+        out = GM.compute_group_metrics(preds, min_n=1)
+        assert out["overall"]["accuracy"] == pytest.approx(10 / 12)
+        assert out["overall"]["auroc"] is None
+
+        ga = out["groups"]["A"]
+        assert ga["accuracy"] == pytest.approx(1.0)
+        assert ga["recall"] == pytest.approx(1.0)
+        assert ga["precision"] == pytest.approx(1.0)
+        assert ga["fpr"] == pytest.approx(0.0)
+
+        gb = out["groups"]["B"]
+        assert gb["accuracy"] == pytest.approx(4 / 6)
+        assert gb["recall"] == pytest.approx(2 / 3)
+        # Precision in B: class 0 has tp=2, fp=2 -> 0.5; class 1 has tp=2, fp=0 -> 1.0; class 2 has tp=0, fp=0 (skipped) -> 0.75
+        assert gb["precision"] == pytest.approx(0.75)
+        # FPR in B: class 0 has fp=2, tn=2 -> 0.5; class 1 -> 0.0; class 2 -> 0.0 -> macro=1/6
+        assert gb["fpr"] == pytest.approx(1 / 6)
+
+        assert out["gaps"]["equal_opportunity"]["gap"] == pytest.approx(1 / 3)
+        assert out["gaps"]["equal_opportunity"]["worse_group"] == "B"
+        assert out["gaps"]["equal_opportunity"]["better_group"] == "A"
+        assert out["gaps"]["fpr_difference"]["gap"] == pytest.approx(1 / 6)
+        assert out["gaps"]["fpr_difference"]["worse_group"] == "B"
+        # Selection rate for class 0 is 4/6 in B vs 2/6 in A (and for class 2 is 0 vs 2/6) -> max OvR gap = 1/3
+        assert out["gaps"]["demographic_parity"]["gap"] == pytest.approx(1 / 3)
+
+    def test_baseline_multiclass_sandbox_end_to_end(self, tmp_path, monkeypatch):
+        from agent import config
+
+        monkeypatch.setattr(config, "OUTPUTS_ROOT", tmp_path)
+        monkeypatch.setenv("GAPFINDER_RUN_ID", "mc-baseline")
+        monkeypatch.setenv("SANDBOX_MODE", "local")
+
+        rng = np.random.default_rng(42)
+        n = 180
+        f1 = rng.normal(size=n)
+        f2 = rng.normal(size=n)
+        labels = np.where(f1 > 0.4, "high", np.where(f1 < -0.4, "low", "med"))
+        df = pd.DataFrame({
+            "f1": f1,
+            "f2": f2,
+            "target": labels,
+            "group": np.where(rng.random(n) < 0.5, "A", "B"),
+        })
+        csv_path = tmp_path / "mc.csv"
+        df.to_csv(csv_path, index=False)
+
+        files = {"/data/mc.csv": csv_path.read_bytes()}
+        ctx = {"files": files, "schema": {}, "target": "target", "sensitive": "group", "excluded": []}
+        for step in ("profile", "baseline"):
+            spec = specs.all_specs()[step]("/data/mc.csv")
+            res = loop.run_step(spec, ctx, max_retries=0, sandbox_func=sandbox.run)
+            assert res.ok, (step, res.stderr)
+            for k, v in res.files.items():
+                files[f"/data/{k}"] = v
+
+        mm = json.loads(files["/data/model_metrics.json"])
+        assert mm["models"]["logistic_regression"]["auroc"] is not None
+        assert any("multiclass" in w for w in mm["warnings"])
+
+        res = loop.run_step(specs.group_metrics_spec(), ctx, max_retries=0, sandbox_func=sandbox.run)
+        assert res.ok, res.stderr
+        gm = json.loads(res.files["group_metrics.json"])
+        assert gm["groups"]["A"]["recall"] is not None
+        assert gm["gaps"]["equal_opportunity"]["gap"] is not None
