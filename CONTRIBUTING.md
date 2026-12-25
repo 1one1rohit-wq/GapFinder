@@ -45,6 +45,13 @@ python -m pytest tests -q
 ruff check --select E9,F63,F7,F82 .
 ```
 
+To run Ruff linting and formatting automatically before every commit, install the pre-commit hooks defined in `.pre-commit-config.yaml`:
+
+```bash
+pip install pre-commit
+pre-commit install
+```
+
 ## 4. Rules for Modifying `templates/*.py` and `StepSpec` Schemas
 
 GapFinder's reliability depends on strict contracts between pipeline stages:
