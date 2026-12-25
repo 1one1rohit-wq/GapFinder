@@ -159,7 +159,11 @@ def load_demo_results(demo_dir: str | Path) -> dict[str, str]:
 
 
 def package_downloads(run_dir: Path) -> bytes:
-    """Zip report.md + standalone report.html + all JSON + run_log.json for download."""
+    """Build a read-only ZIP snapshot, including in-memory standalone HTML.
+
+    Active runs may keep writing artifacts; packaging never changes run state,
+    rewrites their files, or persists the generated HTML in the run directory.
+    """
     from reporting import report as report_mod  # noqa: PLC0415
 
     run_dir = Path(run_dir)
