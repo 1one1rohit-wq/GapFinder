@@ -212,6 +212,8 @@ async def results(run_id: str):
     data["duration_s"] = st.get("duration_s")
     data["run_id"] = run_id
     data["template_mode"] = st.get("template_mode")
+    # Same optional diff metadata as live attempt events and reconnect snapshots.
+    data["log"] = _runlog(run_id)
     return data
 
 
