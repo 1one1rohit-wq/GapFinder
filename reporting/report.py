@@ -166,12 +166,26 @@ def template_report(facts: dict, config: dict | None = None) -> str:
     lines.append("## 3. Flagged Gaps")
     fl = flags.get("flags") or []
     if fl:
-        lines.append("| Metric | Gap | Severity | Worse group | Better group |")
-        lines.append("|---|---|---|---|---|")
+        lines.append(
+            "| Metric | Gap | Severity | Worse group | Better group | "
+            "Group ranking (worst → best) |"
+        )
+        lines.append("|---|---|---|---|---|---|")
         for f in fl:
+            group_values = f.get("group_values")
+            ranking = " → ".join(
+                f"{item['group']} ({_pct(item['value'])})"
+                for item in group_values
+                if isinstance(item, dict)
+                and item.get("group") is not None
+                and item.get("value") is not None
+            ) if isinstance(group_values, list) else ""
+            if not ranking:
+                ranking = "—"
+
             lines.append(
                 f"| {_gap_name(f.get('metric'))} | {_fmt(f.get('gap'))} | {f.get('severity')} "
-                f"| {f.get('worse_group')} | {f.get('better_group')} |"
+                f"| {f.get('worse_group')} | {f.get('better_group')} | {ranking} |"
             )
     else:
         lines.append("No gap met the flagging threshold.")

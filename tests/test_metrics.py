@@ -108,6 +108,60 @@ class TestMatchesReference:
         assert_close(GM.compute_group_metrics(preds)["overall"]["auroc"], expected)
 
 
+    def test_three_sensitive_groups_include_complete_worst_to_best_rankings(self):
+        # Each tuple is (TP, FN, FP, TN).
+        confusion_counts = {
+            "A": (8, 2, 1, 9),
+            "B": (5, 5, 4, 6),
+            "C": (6, 4, 2, 8),
+        }
+
+        rows = []
+        row_id = 0
+        for group, (tp, fn, fp, tn) in confusion_counts.items():
+            cases = (
+                [(1, 1)] * tp
+                + [(1, 0)] * fn
+                + [(0, 1)] * fp
+                + [(0, 0)] * tn
+            )
+            for y_true, y_pred in cases:
+                rows.append({
+                    "row_id": row_id,
+                    "group": group,
+                    "y_true": y_true,
+                    "y_pred": y_pred,
+                    "y_prob": 0.9 if y_pred else 0.1,
+                })
+                row_id += 1
+
+        preds = pd.DataFrame(rows)
+        out = GM.compute_group_metrics(preds, min_n=1)
+        gaps = out["gaps"]
+
+        assert gaps["demographic_parity"]["worse_group"] == "C"
+        assert gaps["demographic_parity"]["better_group"] == "A"
+        assert gaps["demographic_parity"]["group_values"] == [
+            {"group": "C", "value": 0.4},
+            {"group": "A", "value": 0.45},
+            {"group": "B", "value": 0.45},
+        ]
+
+        assert gaps["equal_opportunity"]["group_values"] == [
+            {"group": "B", "value": 0.5},
+            {"group": "C", "value": 0.6},
+            {"group": "A", "value": 0.8},
+        ]
+
+        assert gaps["fpr_difference"]["worse_group"] == "B"
+        assert gaps["fpr_difference"]["better_group"] == "A"
+        assert gaps["fpr_difference"]["group_values"] == [
+            {"group": "B", "value": 0.4},
+            {"group": "C", "value": 0.2},
+            {"group": "A", "value": 0.1},
+        ]
+
+
 class TestEdgeCases:
     def test_no_nan_anywhere(self):
         dat = make_synthetic(n_rows=400, seed=9)

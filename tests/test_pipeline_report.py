@@ -185,6 +185,26 @@ class TestReport:
                         "## 5. Mitigation", "## 6. Limitations", "## 7. Reproducibility"):
             assert section in report
 
+    def test_template_report_shows_multi_group_ranking_and_legacy_fallback(self, tmp_path):
+        facts = adult_facts()
+        facts["flags"]["flags"][0]["group_values"] = [
+            {"group": "C", "value": 0.20},
+            {"group": "B", "value": 0.30},
+            {"group": "A", "value": 0.40},
+        ]
+
+        report = report_mod.template_report(facts, facts.get("config") or {})
+        assert "C (20.0%) → B (30.0%) → A (40.0%)" in report
+
+        # Legacy flag data without group_values must still render safely.
+        legacy_facts = adult_facts()
+        legacy_report = report_mod.template_report(
+            legacy_facts, legacy_facts.get("config") or {}
+        )
+        assert "Group ranking (worst → best)" in legacy_report
+        assert "—" in legacy_report
+
+
     def test_template_report_no_biased_language(self, tmp_path):
         rd = self._run_dir(tmp_path)
         facts = report_mod.load_facts(rd)
