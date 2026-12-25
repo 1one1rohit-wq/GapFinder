@@ -145,6 +145,15 @@ python scripts/run_ui.py --port 8000
 ```
 Open `http://127.0.0.1:8000/` in your browser to upload CSVs, watch live stage/repair progress over SSE, inspect charts, and download the audit ZIP bundle.
 
+In agentic mode, each repair attempt includes a collapsible, syntax-highlighted
+unified diff against the original Coder script (attempt 0). Diffs remain available
+in results and after SSE reconnects. The optional `script_diff` field in
+`run_log.json` contains normalized Python with string/number literals redacted
+and comments removed; no input files or sandbox output are added to this field.
+Literal-only changes may therefore show no visible differences. Missing, invalid,
+or oversized scripts show an unavailable message; large diffs are truncated.
+Template-only runs and older logs continue to display without diff panels.
+
 ### 4. Run Live Agentic Mode (Nebius Token Factory + Contree)
 
 ```bash

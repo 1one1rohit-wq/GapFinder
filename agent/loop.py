@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import coder, code_utils, config, llm, repair, sandbox, validate, specs
+from . import coder, code_utils, config, llm, repair, sandbox, validate, specs, script_diff
 
 log = logging.getLogger(__name__)
 
@@ -122,6 +122,7 @@ def run_step(
     started = time.monotonic()
     p0, c0 = _usage_snapshot()
     step_log: list[dict] = []
+    coder_preview = None
 
     def write_entry(attempt, source, ok, error_snippet, duration_s, model, tokens_in, tokens_out):
         entry = {
@@ -135,6 +136,8 @@ def run_step(
             "tokens_in": tokens_in,
             "tokens_out": tokens_out,
         }
+        if source == "repaired":
+            entry["script_diff"] = script_diff.repair_diff(coder_preview, script, attempt)
         step_log.append(entry)
         _append_runlog(entry)
         if on_attempt:
@@ -193,6 +196,8 @@ def run_step(
                 last_stderr = f"generation failed: {exc}"
                 source = "generated"
 
+            coder_preview = script_diff.preview(script)
+
         error_snippet, stderr, stdout = "", "", ""
         ok, files_out = False, {}
         exit_code = None
@@ -246,10 +251,10 @@ def run_step(
                     _model_label(source), ti, to)
 
         if attempt < max_retries:
+            source = "repaired"
             try:
                 script = repair.fix(script, _FailBox(stderr or error_snippet, stdout),
                                     spec, context, attempt + 1)
-                source = "repaired"
             except Exception as exc:
                 last_stderr = f"repair failed: {exc}"
                 script = ""

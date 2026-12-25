@@ -163,6 +163,30 @@ class TestRepairPath:
         assert result.log[0]["ok"] is False
         assert result.log[1]["source"] == "repaired"
         assert result.log[1]["ok"] is True
+        diff = result.log[1]["script_diff"]
+        assert diff["base_attempt"] == 0
+        assert diff["attempt"] == 1
+        assert diff["redacted"] is True
+        assert "@@" in diff["unified"]
+        assert "script_diff" not in result.log[0]
+
+    def test_diff_is_logged_and_streamed_for_failed_repairs(self, isolated, monkeypatch):
+        _stub_chat(monkeypatch, coder_scripts=["broken()"], repair_scripts=["fix_one()", "fix_two()"])
+        events = []
+
+        def fake_sbx(script, **kwargs):
+            if script in ("broken()", "fix_one()", "fix_two()"):
+                return FakeSandboxResult(exit_code=1, stderr="failed")
+            return FakeSandboxResult(files={"/outputs/profile.json": _profile_json()})
+
+        result = loop.run_step(specs.profile_spec("/data/toy.csv"), {}, max_retries=2,
+                               sandbox_func=fake_sbx, on_attempt=events.append)
+        stored = json.loads((isolated / "testrun" / "run_log.json").read_text())
+        assert stored == events == result.log
+        assert "-broken()" in events[1]["script_diff"]["unified"]
+        assert "-broken()" in events[2]["script_diff"]["unified"]
+        assert "+fix_two()" in events[2]["script_diff"]["unified"]
+        assert "script_diff" not in events[-1]  # template fallback
 
 
 PROFILE_FIXED = (
