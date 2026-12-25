@@ -7,7 +7,6 @@ code. An invalid patch triggers one full-script request against the original.
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 from pathlib import Path
@@ -89,7 +88,9 @@ def _validate_python(script: str) -> str:
     if not script.strip():
         raise RepairError("repair returned an empty script")
     try:
-        ast.parse(script)
+        # Compile without executing: ast.parse alone accepts constructs such as
+        # top-level return/break that Python will reject in the sandbox.
+        compile(script, "<repair>", "exec")
     except (SyntaxError, ValueError, RecursionError) as exc:
         raise RepairError("repair did not produce valid Python") from exc
     return script

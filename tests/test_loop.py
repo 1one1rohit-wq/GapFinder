@@ -238,6 +238,8 @@ class TestStructuredRepair:
         '{"unexpected": []}',
         '[{"search": "x = 1", "replace": "x = 2"}]',
         '{"edits": [{"search": "x = 1", "replace": "def ("}]}',
+        '{"edits": [{"search": "x = 1", "replace": "return 1"}]}',
+        '{"edits": [{"search": "x = 1", "replace": "break"}]}',
         "",  # empty response
         "--- a/script.py\n+++ b/script.py\n@@ -1 +1 @@\n-x = 1\n+x = 2",
     ])
@@ -276,7 +278,7 @@ class TestStructuredRepair:
         with pytest.raises(repair.RepairError, match="1 to 32"):
             repair._apply_edits("x = 1", {"edits": [{"search": "x", "replace": "y"}] * 33})
 
-    @pytest.mark.parametrize("response", ["", "def (", '{"edits": []}'])
+    @pytest.mark.parametrize("response", ["", "def (", "return 1", "break", '{"edits": []}'])
     def test_failed_full_script_fallback_is_bounded(self, monkeypatch, response):
         calls = []
 
@@ -324,6 +326,24 @@ class TestStructuredRepair:
         assert result.ok and result.source == "template"
         assert calls["repair"] == 2
         assert "repair failed" in result.log[1]["error_snippet"]
+
+    @pytest.mark.parametrize("unsafe", ["import requests", "eval('1')", "open('/data/x', 'w')"])
+    def test_full_script_fallback_is_safety_checked(self, isolated, monkeypatch, unsafe):
+        calls = _stub_chat(monkeypatch, ["broken()"], ['{"edits": []}', unsafe])
+        executed = []
+
+        def fake_sbx(script, **kwargs):
+            executed.append(script)
+            if script == "broken()":
+                return FakeSandboxResult(exit_code=1, stderr="bad")
+            return FakeSandboxResult(files={"/outputs/profile.json": _profile_json()})
+
+        result = loop.run_step(specs.profile_spec("/data/toy.csv"), {},
+                               max_retries=1, sandbox_func=fake_sbx)
+        assert calls["repair"] == 2
+        assert unsafe not in executed
+        assert result.ok and result.source == "template"
+        assert "banned construct" in result.log[1]["error_snippet"]
 
     def test_legacy_full_script_needs_no_second_request(self, monkeypatch):
         calls = []
